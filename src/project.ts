@@ -150,8 +150,8 @@ function findNext(tasks: TaskView[]): ProjectView["next"] {
   return { none: "Remaining tasks are blocked or waiting" };
 }
 
-function findNotices(repo: RepoSummary, detail: RepoDetail, main: Branch | null, hasPlan: boolean): string[] {
-  if (repo.defaultBranch === null) return ["No commits yet"];
+function findNotices(detail: RepoDetail, main: Branch | null, hasPlan: boolean): string[] {
+  if (detail.defaultBranch === null) return ["No commits yet"];
   if (detail.planProblem) return [detail.planProblem];
   if (main) return main.plan.warnings.map(({ line, message }) => `docs/plan.md line ${line}: ${message}`);
   return hasPlan ? [] : ["No docs/plan.md"];
@@ -159,8 +159,8 @@ function findNotices(repo: RepoSummary, detail: RepoDetail, main: Branch | null,
 
 export function buildProject(repo: RepoSummary, detail: RepoDetail): ProjectView {
   const main: Branch | null =
-    detail.plan && repo.defaultBranch !== null
-      ? { name: repo.defaultBranch, file: detail.plan, plan: parsePlan(detail.plan.text), pr: null }
+    detail.plan && detail.defaultBranch !== null
+      ? { name: detail.defaultBranch, file: detail.plan, plan: parsePlan(detail.plan.text), pr: null }
       : null;
   // Without a readable main plan, a PR's copy would show finished work as still in review.
   const prBranches = detail.planProblem ? [] : planBranches(detail.prs);
@@ -181,6 +181,6 @@ export function buildProject(repo: RepoSummary, detail: RepoDetail): ProjectView
     prs: detail.prs,
     prCount: detail.prCount,
     commits: detail.commits,
-    notices: findNotices(repo, detail, main, prBranches.length > 0),
+    notices: findNotices(detail, main, prBranches.length > 0),
   };
 }

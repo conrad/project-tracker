@@ -27,11 +27,11 @@ export type RepoSummary = {
   url: string;
   pushedAt: string | null;
   isPrivate: boolean;
-  /** Null when the repo has no commits. */
-  defaultBranch: string | null;
 };
 
 export type RepoDetail = {
+  /** Null when the repo has no commits. */
+  defaultBranch: string | null;
   commits: Commit[];
   plan: PlanFile | null;
   planProblem: string | null;

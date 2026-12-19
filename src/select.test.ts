@@ -10,7 +10,6 @@ const repo = (name: string, pushedAt: string | null): RepoSummary => ({
   url: `https://github.com/me/${name}`,
   pushedAt,
   isPrivate: false,
-  defaultBranch: "main",
 });
 const select = (repos: RepoSummary[], settings: Partial<Settings> = {}) => {
   const groups = selectRepos(repos, { pinned: [], hidden: [], ...settings }, now);

@@ -8,7 +8,6 @@ const REPO: RepoSummary = {
   url: "https://github.com/me/app",
   pushedAt: "2026-12-10T00:00:00Z",
   isPrivate: false,
-  defaultBranch: "main",
 };
 const commit = (headline: string, date: string): Commit => ({
   headline,
@@ -35,8 +34,9 @@ const pr = (number: number, base: string, head: string, more: Partial<PullReques
   plan: null,
   ...more,
 });
-const build = (detail: Partial<RepoDetail>, repo = REPO) =>
-  buildProject(repo, {
+const build = (detail: Partial<RepoDetail>) =>
+  buildProject(REPO, {
+    defaultBranch: "main",
     commits: [],
     plan: null,
     planProblem: null,
@@ -267,7 +267,7 @@ test("links details of a task that's only on a PR branch to that branch", () => 
 });
 
 test("a repo with no commits says so", () => {
-  expect(build({}, { ...REPO, defaultBranch: null })).toMatchObject({
+  expect(build({ defaultBranch: null })).toMatchObject({
     last: null,
     next: null,
     notices: ["No commits yet"],
