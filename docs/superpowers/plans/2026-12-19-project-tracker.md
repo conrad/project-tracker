@@ -2,20 +2,22 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A private local page showing, for each active GitHub repo, what was done last, what's next, plan progress and open PRs.
+**Goal:** A site where anyone signs in with GitHub and sees, for each active repo they own, what was done last, what's next, plan progress and open PRs.
 
-**Architecture:** A GitHub reader fetches repos, plans and PRs into plain data. Pure functions turn that into a view. A Hono server caches the data and renders HTML with no browser JavaScript.
+**Architecture:** A GitHub reader fetches repos, plans and PRs into plain data. Pure functions turn that into a view. A Hono server handles GitHub sign-in, caches each person's data in memory and renders HTML with no browser JavaScript.
 
-**Tech Stack:** Node 26 (runs TypeScript directly, no build step), TypeScript, Hono, Vitest, Playwright, oxlint, Prettier, pnpm.
+**Tech Stack:** Node 26 (runs TypeScript directly, no build step), TypeScript, Hono, built-in SQLite (`node:sqlite`), Vitest, Playwright, oxlint, Prettier, pnpm.
 
 **Spec:** [docs/superpowers/specs/2026-12-18-project-tracker-design.md](../specs/2026-12-18-project-tracker-design.md)
 
 ## Global Constraints
 
-- Server listens on `127.0.0.1` only, port 4400 (`PORT` overrides).
-- GitHub is only read: GraphQL queries, never mutations.
-- The token comes from `gh auth token`. It is never written to disk, logged or put in a page or error message.
-- Pins, hidden repos and last loaded data live in `~/.local/share/project-tracker/` (`PROJECT_TRACKER_DATA_DIR` overrides), files mode `0600`.
+- Settings come from the environment: `BASE_URL` (default `http://localhost:4400`), `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, `TOKEN_KEY` (32 bytes, base64), `DATABASE_PATH` (default `data/tracker.db`). A missing one stops startup with its name.
+- When `BASE_URL` is `localhost`, the server listens on `127.0.0.1` only.
+- GitHub is only read, apart from exchanging, renewing and revoking the app's own tokens.
+- Tokens and session IDs never appear in logs, pages or error messages. In the database, tokens are encrypted (AES-256-GCM) and session IDs are SHA-256 hashes.
+- Every read of stored or cached data is by the user ID in the session, never by anything in the request.
+- Repo data stays in memory, at most five minutes, and is never saved.
 - All repo text is escaped. Only `https:` links are clickable.
 - Missing or unreadable data is shown as such, never guessed.
 - Tests never contact GitHub or use real private repo data. Saved responses use made-up repos.
@@ -27,8 +29,8 @@
 1. A plan that shows example checkboxes inside a fenced code block: they aren't tasks. (Task 1)
 2. A plan with Windows line endings or `[X]`: parsed the same as any other. (Task 1)
 3. A PR from a fork that ticks boxes: listed as a PR, but doesn't change progress. (Task 2)
-4. A repo with no commits (two exist today): shows "No commits yet", not an error. (Tasks 2, 3)
-5. A damaged settings or cache file: the app starts, keeps the bad file as `*.bad`, and says so. (Task 4)
+4. A repo with no commits (two exist today): shows "No commits yet", not an error. (Tasks 2, 5)
+5. Two tabs opened together after the GitHub token expires: refresh tokens are single use, so it's renewed once and both tabs load. (Task 4)
 
 ---
 
@@ -139,87 +141,144 @@ function relativeDate(iso: string, now: Date): string;
 - [ ] **Step 4: Implement** the four files. No I/O and no `Date.now()`.
 - [ ] **Step 5: Run `pnpm check`.** Expected: PASS. Commit `T1-02: Progress rules`.
 
-### Task 3: GitHub reader
+### Task 3: Store
 
-**Files:** Create `src/github.ts`, `test/fixtures/github/*.json`. Test: `src/github.test.ts`.
+**Files:** Create `src/store.ts`. Test: `src/store.test.ts`.
 
-**Interfaces:** Consumes `model.ts`. Produces:
+**Interfaces:** Consumes `Settings`. Produces:
 
 ```ts
-type GitHubProblem = "no-gh" | "signed-out" | "offline" | "rate-limited" | "failed";
-class GitHubError extends Error { problem: GitHubProblem }
-type GitHub = {
-  listRepos(): Promise<RepoSummary[]>;
-  readRepo(repo: RepoSummary): Promise<RepoDetail>;
+type Tokens = { access: string; accessExpires: number; refresh: string; refreshExpires: number }; // ms
+type Session = { key: string; userId: number; login: string; tokens: Tokens }; // key = hash of the ID
+type Store = {
+  signIn(user: { id: number; login: string }, tokens: Tokens): string; // returns the session ID for the cookie
+  session(id: string): Session | null;
+  saveTokens(key: string, tokens: Tokens): void;
+  signOut(key: string): void;
+  settings(userId: number): Settings;
+  mark(userId: number, repo: string, mark: "pinned" | "hidden" | null): void;
+  deleteUser(userId: number): void;
+  close(): void;
 };
-function createGitHub(deps: { fetch: typeof fetch; token: () => Promise<string> }): GitHub;
-function ghToken(): Promise<string>; // execFile("gh", ["auth", "token"])
+function createStore(options: { path: string; key: Buffer; now: () => number }): Store;
 ```
 
-- [ ] **Step 1: Write failing tests** with a fake `fetch` returning fixtures:
-  - `listRepos` follows pages (115 repos exist, 100 per page), and asks for `ownerAffiliations: OWNER, isFork: false, isArchived: false`.
+- [ ] **Step 1: Write failing tests:** data survives reopening; the raw file contains neither the session ID nor the tokens; a wrong key or altered ciphertext gives a null session; a session ends after 30 days and is deleted; one person's marks never appear in another's; hiding a pinned repo replaces the pin; `deleteUser` removes marks and every session of that person only; a login rename updates on sign-in; the file is mode `0600`.
+- [ ] **Step 2: Run `pnpm test`.** Expected: FAIL, module missing.
+- [ ] **Step 3: Implement** with tables `users`, `sessions`, `marks`, foreign keys with cascade, and WAL. Bind the session key into the encryption as additional data.
+- [ ] **Step 4: Run `pnpm check`.** Expected: PASS. Commit `T1-03: Store`.
+
+### Task 4: GitHub sign-in
+
+**Files:** Create `src/errors.ts`, `src/auth.ts`. Test: `src/auth.test.ts`.
+
+**Interfaces:** Consumes `Store`. Produces:
+
+```ts
+// errors.ts
+type GitHubProblem = "signed-out" | "offline" | "rate-limited" | "failed";
+class GitHubError extends Error { problem: GitHubProblem }
+// auth.ts
+type Auth = {
+  begin(): { url: string; state: string; verifier: string };
+  finish(code: string, verifier: string): Promise<string>; // session ID
+  accessToken(session: Session): Promise<string>;          // renews when under 5 minutes remain
+  signOut(session: Session): Promise<void>;
+  deleteAccount(session: Session): Promise<void>;
+};
+function createAuth(deps: {
+  fetch: typeof fetch; store: Store; now: () => number;
+  clientId: string; clientSecret: string; baseUrl: string;
+}): Auth;
+```
+
+- [ ] **Step 1: Write failing tests** against a fake GitHub:
+  - `begin` gives `https://github.com/login/oauth/authorize` with `client_id`, `redirect_uri` `{baseUrl}/auth/callback`, `state`, an S256 `code_challenge` that matches the verifier, and no reuse between calls.
+  - `finish` exchanges the code with its verifier, reads `GET /user`, and stores the numeric ID and login.
+  - GitHub reports token errors with HTTP 200 and an `error` field: these throw `signed-out`.
+  - `accessToken` returns the current token, or renews and saves both new tokens. Two calls at once renew once. `bad_refresh_token` ends the session and throws `signed-out`. A network failure keeps the session and throws `offline`.
+  - `signOut` deletes the session even if revoking fails. It revokes with `DELETE /applications/{client_id}/token`.
+  - `deleteAccount` revokes with `DELETE /applications/{client_id}/grant`, using a renewed token if needed, then deletes the person. If GitHub can't be reached it still deletes the person.
+  - No thrown message contains a token, code or the client secret.
+- [ ] **Step 2: Run `pnpm test`.** Expected: FAIL, modules missing.
+- [ ] **Step 3: Implement.** 15-second timeout on every request.
+- [ ] **Step 4: Run `pnpm check`.** Expected: PASS. Commit `T1-04: GitHub sign-in`.
+
+### Task 5: GitHub reader
+
+**Files:** Create `src/github.ts`. Test: `src/github.test.ts`.
+
+**Interfaces:** Consumes `model.ts`, `errors.ts`. Produces:
+
+```ts
+type GitHub = {
+  listRepos(userId: number): Promise<{ repos: RepoSummary[]; installed: boolean }>;
+  readRepo(repo: RepoSummary): Promise<RepoDetail>;
+};
+function createGitHub(deps: { fetch: typeof fetch; token: string }): GitHub;
+```
+
+- [ ] **Step 1: Write failing tests** with a fake `fetch` and made-up repos:
+  - `listRepos` reads `GET /user/installations` and `GET /user/installations/{id}/repositories`, all pages at 100 each. It keeps only repos whose `owner.id` is `userId` and that aren't forks or archived. No installation on the person's own account gives `installed: false`.
   - `readRepo` returns commits, PRs, plan text, and `lineDates` expanded from blame ranges.
   - A response with data plus `NOT_FOUND` errors whose path ends in `file` is a repo without a plan, not a failure. Any other GraphQL error throws `failed`.
   - A null `defaultBranchRef` gives empty commits and a null plan.
   - Check states: `SUCCESS` is passing; `FAILURE` and `ERROR` failing; `PENDING` and `EXPECTED` pending; no rollup null.
   - A truncated or binary plan gives planProblem `docs/plan.md is too large or isn't text`.
-  - PR branches whose plan blob has the same `oid` as the default branch share its `PlanFile` and make no extra blame request.
-  - HTTP 401 is `signed-out`, a rejected fetch or 15-second timeout `offline`, 403 or 429 with a rate-limit message `rate-limited`. No error message contains the token. Missing `gh` is `no-gh`; `gh` exiting non-zero is `signed-out`.
+  - PR branches whose plan blob has the same `oid` as the default branch share its `PlanFile` and make no extra blame request. Fork PRs never have their plan read.
+  - HTTP 401 is `signed-out`, a rejected fetch or 15-second timeout `offline`, 403 or 429 with a rate-limit header or message `rate-limited`, anything else `failed`. No error message contains the token.
 - [ ] **Step 2: Run `pnpm test`.** Expected: FAIL, module missing.
-- [ ] **Step 3: Implement.** One query per repo gets 10 commits, the plan blob's `oid`, and up to 50 open PRs, newest first, with `headRef.target { file(path: "docs/plan.md") statusCheckRollup { state } }`. A second query gets text and `blame(path: "docs/plan.md")` for each distinct plan blob, skipping fork PRs. `checks` comes from the rollup state.
+- [ ] **Step 3: Implement.** One GraphQL query per repo gets 10 commits, the plan blob's `oid`, and up to 50 open PRs, newest first, with `headRef.target { file(path: "docs/plan.md") statusCheckRollup { state } }`. A second gets text and `blame(path: "docs/plan.md")` for each distinct plan blob.
 - [ ] **Step 4: Run `pnpm check`.** Expected: PASS.
-- [ ] **Step 5: Try it on the real account** with a throwaway command that prints counts only. Expected: repos listed, agent-bisect has a plan, ai-projects has no commits, no errors. Commit `T1-03: GitHub reader`.
+- [ ] **Step 5: Try `readRepo` on real repos** with a throwaway script using `gh auth token`, printing counts only. Expected: agent-bisect has a plan, ai-projects has no commits, no errors. Commit `T1-05: GitHub reader`.
 
-### Task 4: Stored settings and loading
+### Task 6: Loading
 
-**Files:** Create `src/store.ts`, `src/tracker.ts`. Test: `src/store.test.ts`, `src/tracker.test.ts`.
+**Files:** Create `src/tracker.ts`. Test: `src/tracker.test.ts`.
 
-**Interfaces:** Consumes `GitHub`, `Settings`, `selectRepos`. Produces:
+**Interfaces:** Consumes `Auth`, `Store`, `GitHub`, `selectRepos`. Produces:
 
 ```ts
 type Snapshot = {
-  version: 1; loadedAt: string; repos: RepoSummary[];
-  details: Record<string, { detail: RepoDetail } | { error: string }>; // by nameWithOwner
+  loadedAt: number; installed: boolean; repos: RepoSummary[];
+  details: Map<string, { detail: RepoDetail } | { error: string }>; // by nameWithOwner
 };
-// store.ts
-type Store = {
-  settings(): Promise<Settings>; saveSettings(s: Settings): Promise<void>;
-  snapshot(): Promise<Snapshot | null>; saveSnapshot(s: Snapshot): Promise<void>;
-  problems(): string[];
-};
-function createStore(dir: string): Store;
-// tracker.ts
-type TrackerState = {
-  snapshot: Snapshot | null; settings: Settings;
-  problem: GitHubProblem | null; storeProblems: string[];
-};
+type TrackerState = { snapshot: Snapshot | null; settings: Settings; problem: GitHubProblem | null };
+type Action = "pin" | "unpin" | "hide" | "unhide";
 type Tracker = {
-  load(options?: { force?: boolean }): Promise<TrackerState>;
-  change(action: "pin" | "unpin" | "hide" | "unhide", repo: string): Promise<void>;
+  load(session: Session, options?: { force?: boolean }): Promise<TrackerState>;
+  change(session: Session, action: Action, repo: string): void;
+  forget(userId: number): void;
 };
-function createTracker(deps: { github: GitHub; store: Store; now: () => Date }): Tracker;
+function createTracker(deps: {
+  auth: Auth; store: Store; github: (token: string) => GitHub; now: () => number;
+}): Tracker;
 ```
 
 - [ ] **Step 1: Write failing tests:**
-  - Store: round-trips both files; creates the directory; files are `0600`; writes through a temporary file and rename; a damaged or wrong-version file is renamed `*.bad`, gives the default, and adds a problem.
-  - Tracker: a second `load` within five minutes makes no requests; `force` does; two simultaneous loads share one.
+  - A second `load` within five minutes makes no requests; `force` does; two at once share one. Older data is dropped from memory.
+  - Two people loading at once each get only their own repos, and `change` affects only the caller.
   - Details are read for active and quiet repos only, at most six at a time.
-  - One failing `readRepo` is stored as `error` and the others still load. `signed-out`, `offline` and `rate-limited` from any repo fail the whole load instead.
-  - A failed load returns the previous snapshot with its old `loadedAt` and the `problem`.
-  - Pinning an older repo with no detail reads just that repo on the next `load`. `change` ignores names not in the snapshot.
-- [ ] **Step 2: Run `pnpm test`.** Expected: FAIL, modules missing.
-- [ ] **Step 3: Implement.** Views are never stored, so a rule change applies to saved data.
-- [ ] **Step 4: Run `pnpm check`.** Expected: PASS. Commit `T1-04: Stored settings and loading`.
+  - One failing `readRepo` is stored as `error` and the others still load. `signed-out`, `offline` and `rate-limited` fail the whole load.
+  - A failed forced load returns the data still in memory with its old `loadedAt`, plus `problem`. `signed-out` returns no data.
+  - Pinning an older repo with no detail reads just that repo on the next `load`. `change` ignores names not in that person's snapshot.
+  - A load that finishes after `forget` doesn't put the data back.
+- [ ] **Step 2: Run `pnpm test`.** Expected: FAIL, module missing.
+- [ ] **Step 3: Implement.** Views are never cached.
+- [ ] **Step 4: Run `pnpm check`.** Expected: PASS. Commit `T1-06: Loading`.
 
-### Task 5: The page and server
+### Task 7: Page and server
 
-**Files:** Create `src/page.ts`, `src/styles.ts`, `src/server.ts`, `src/main.ts`, `README.md`, `CLAUDE.md`, `playwright.config.ts`, `e2e/fake-app.ts`, `e2e/tracker.spec.ts`. Test: `src/page.test.ts`, `src/server.test.ts`.
+**Files:** Create `src/page.ts`, `src/styles.ts`, `src/server.ts`, `src/config.ts`, `src/main.ts`, `scripts/register-app.ts`, `README.md`, `CLAUDE.md`, `playwright.config.ts`, `e2e/fake-app.ts`, `e2e/tracker.spec.ts`. Test: `src/page.test.ts`, `src/server.test.ts`, `src/config.test.ts`.
 
 **Interfaces:** Consumes everything above. Produces:
 
 ```ts
-function renderPage(state: TrackerState, options: { now: Date; search: string }): string;
-function createApp(deps: { tracker: Tracker; port: number; now: () => Date }): Hono;
+function dashboardPage(options: { login: string; state: TrackerState; installUrl: string; now: Date; search: string }): string;
+function signInPage(notice: string | null): string;
+function planHelpPage(): string;
+function privacyPage(): string;
+function createApp(deps: { auth: Auth; store: Store; tracker: Tracker; baseUrl: string; installUrl: string; now: () => number }): Hono;
 ```
 
 - [ ] **Step 1: Write failing page tests:**
@@ -230,16 +289,37 @@ function createApp(deps: { tracker: Tracker; port: number; now: () => Date }): H
   - An expanded card (`<details>`) has all milestones and tasks with their states, overall progress and recent commits.
   - Quiet repos are one line. A repo with an error says `Couldn't load` and the reason; the rest still appear.
   - `Find a repo` searches `other` and `hidden`, with Pin and Unhide buttons.
-  - Problem messages: `no-gh` "Install the GitHub CLI, then run gh auth login."; `signed-out` "Run gh auth login in a terminal, then refresh."; `offline` "Can't reach GitHub."; `rate-limited` "GitHub's request limit is used up. Try again later."; `failed` "GitHub returned an error." With saved data, also `Showing data from {relative date and time}.`
-  - No active repos: `No repos pushed in the last 30 days. Pin one below.`
-- [ ] **Step 2: Write failing server tests** with Hono's `app.request`: `GET /` gives 200; `POST /refresh` and `POST /repos/:owner/:name/:action` redirect with 303; an unknown action is 404; a `Host` other than `127.0.0.1:{port}` or `localhost:{port}` is 403, which stops other websites reading the page; a POST whose `Origin` isn't this app is 403; the page's CSP is `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`.
+  - Problems: `offline` "Can't reach GitHub."; `rate-limited` "GitHub's request limit is used up. Try again later."; `failed` "GitHub returned an error." With data in memory, also `Showing data from {time}.`
+  - Not installed: a `Choose repos` button to `installUrl`. No active repos: `No repos pushed in the last 30 days. Pin one below.`
+  - `No docs/plan.md` links to `/plan-format`, which shows the spec's example and rules.
+- [ ] **Step 2: Write failing server tests** with Hono's `app.request`:
+  - `GET /` signed out is the sign-in page; signed in, the dashboard. `GET /plan-format` and `GET /privacy` are public. `GET /healthz` is `ok` for any host.
+  - `POST /sign-in` sets a 10-minute sign-in cookie and redirects to GitHub. `GET /auth/callback` with a missing, reused or different `state`, or `error=access_denied`, makes no token request and returns to sign-in with a message.
+  - A successful callback sets a new session cookie and clears the sign-in cookie. Cookies are `HttpOnly; SameSite=Lax; Path=/`, and with an `https` base URL also `Secure` with the `__Host-` prefix.
+  - `GET /setup`, where GitHub returns after choosing repos, forces a reload and redirects to `/`.
+  - `POST /refresh`, `/sign-out`, `/delete-account` and `/repos/:owner/:name/:action` redirect with 303 and, signed out, change nothing. An unknown action is 404.
+  - A `Host` that isn't `BASE_URL`'s is 403. A POST whose `Origin` isn't `BASE_URL` is 403.
+  - Two sessions: neither response contains the other's login, repos or pins.
+  - Every page has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and the CSP `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com; base-uri 'none'; frame-ancestors 'none'`.
 - [ ] **Step 3: Run `pnpm test`.** Expected: FAIL, modules missing.
-- [ ] **Step 4: Implement**, using Hono's `html` helper for escaping. Light and dark follow the system. `main.ts` prints the URL, and a port in use gives a one-line message and exit code 1.
-- [ ] **Step 5: Write and run the browser test** against `e2e/fake-app.ts` (made-up repos): expand a card, pin a repo from search and see it first, hide it and bring it back, refresh. Check no horizontal scrolling at 390 px. Run `pnpm e2e`. Expected: PASS.
-- [ ] **Step 6: Check it on real data.** Run `pnpm start`, compare three repos with GitHub, and look at light and dark screenshots.
-- [ ] **Step 7: Run `pnpm check`.** Expected: PASS. Commit `T1-05: Page and server`.
+- [ ] **Step 4: Implement**, using Hono's `html` helper for escaping. Light and dark follow the system. A port in use gives a one-line message and exit code 1.
+- [ ] **Step 5: Write `scripts/register-app.ts`** (`pnpm register-app`): serves one local page that sends GitHub an app manifest, receives the code, exchanges it at `POST /app-manifests/{code}/conversions`, and writes a git-ignored `.env` (mode `0600`) with the credentials and a new `TOKEN_KEY`. It refuses to overwrite `.env` and never prints a secret. Permissions: `contents`, `pull_requests`, `checks`, `statuses`, `metadata`, all `read`. Public, no webhook, callback `{BASE_URL}/auth/callback`, setup URL `{BASE_URL}/setup` with redirect on update.
+- [ ] **Step 6: Write and run the browser test** against `e2e/fake-app.ts` (fake GitHub, made-up repos): sign in, expand a card, pin a repo from search and see it first, hide it and bring it back, refresh, sign out. Check no horizontal scrolling at 390 px. Run `pnpm e2e`. Expected: PASS. Look at light and dark screenshots.
+- [ ] **Step 7: Run `pnpm check`.** Expected: PASS. Commit `T1-07: Page and server`.
 
-### Task 6: agent-bisect plan
+### Task 8: Check with real accounts
+
+- [ ] **Step 1:** Matt runs `pnpm register-app` and approves it in the browser.
+- [ ] **Step 2:** Matt signs in. Compare three repos with GitHub, and confirm public repos that weren't shared don't appear.
+- [ ] **Step 3:** Sign in with a second GitHub account in a private window. Neither account sees the other's repos or pins. Try sign out and "Delete my data" with it.
+- [ ] **Step 4:** Fix what this finds, test first. Commit `T1-08: Real account check`.
+
+### Task 9: Go public
+
+- [ ] **Step 1:** Compare hosting options with current prices for one small Node server with a persistent disk. Matt picks one and the web address.
+- [ ] **Step 2:** Write the deployment steps as a new plan, including a separate GitHub App for production, backups and secrets.
+
+### Task 10: agent-bisect plan
 
 **Files:** Modify `docs/plan.md` in `conrad/agent-bisect`, in a separate worktree.
 
@@ -247,7 +327,7 @@ function createApp(deps: { tracker: Tracker; port: number; now: () => Date }): H
 - [ ] **Step 2:** Run `parsePlan` on the result. Expected: no warnings, one task per step.
 - [ ] **Step 3:** Commit on branch `plan-checklist`. Ask Matt before pushing and opening the PR.
 
-### Task 7: flow-lens plan
+### Task 11: flow-lens plan
 
 **Files:** Modify `scripts/tasks.mjs`, `scripts/tasks.test.mjs`, `docs/plan/README.md`, `.claude/skills/next-task/SKILL.md` in `conrad/flow-lens`. Create (generated) `docs/plan.md`.
 
