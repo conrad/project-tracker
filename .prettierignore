@@ -1,0 +1,4 @@
+pnpm-lock.yaml
+docs/superpowers/
+test-results/
+playwright-report/
