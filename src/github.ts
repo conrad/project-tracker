@@ -11,8 +11,11 @@ const API = "https://api.github.com";
 const PAGE_SIZE = 100;
 const PLAN_PATH = "docs/plan.md";
 const PLANS_PER_QUERY = 10;
+/** Far larger than a real plan. Plans are read for every open PR, so big ones add up. */
+const MAX_PLAN_BYTES = 64 * 1024;
 
 type RestRepo = {
+  id: number;
   name: string;
   full_name: string;
   html_url: string;
@@ -29,7 +32,7 @@ type CommitNode = {
   messageHeadline: string;
   committedDate: string;
   url: string;
-  file?: { object?: { oid?: string } | null } | null;
+  file?: { object?: { oid?: string; byteSize?: number } | null } | null;
   statusCheckRollup?: { state: string } | null;
 };
 type PullRequestNode = {
@@ -45,23 +48,25 @@ type PullRequestNode = {
 type Overview = {
   defaultBranchRef: {
     name: string;
-    target: CommitNode & { history: { nodes: CommitNode[] } };
+    target: CommitNode & { history: { nodes: CommitNode[] }; planHistory?: { nodes: { oid: string }[] } };
   } | null;
   pullRequests: { totalCount: number; nodes: PullRequestNode[] };
 };
 type PlanCommit = {
   file: { object: { text: string | null; isTruncated: boolean; isBinary: boolean | null } | null } | null;
-  blame: { ranges: { startingLine: number; endingLine: number; commit: { committedDate: string } }[] };
+  blame: {
+    ranges: { startingLine: number; endingLine: number; commit: { oid: string; committedDate: string } }[];
+  };
 };
 type GraphQLError = { type?: string; path?: (string | number)[] };
 
 const COMMIT_FIELDS = "oid messageHeadline committedDate url";
-const PLAN_ID = `file(path: "${PLAN_PATH}") { object { ... on Blob { oid } } }`;
+const PLAN_ID = `file(path: "${PLAN_PATH}") { object { ... on Blob { oid byteSize } } }`;
 const OVERVIEW_QUERY = `query ($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef {
       name
-      target { ... on Commit { ${COMMIT_FIELDS} ${PLAN_ID} history(first: 10) { nodes { ${COMMIT_FIELDS} } } } }
+      target { ... on Commit { ${COMMIT_FIELDS} ${PLAN_ID} history(first: 10) { nodes { ${COMMIT_FIELDS} } } planHistory: history(first: 100, path: "${PLAN_PATH}") { nodes { oid } } } }
     }
     pullRequests(states: OPEN, first: 50, orderBy: { field: CREATED_AT, direction: DESC }) {
       totalCount
@@ -82,7 +87,7 @@ function planQuery(count: number): string {
 }
 fragment plan on Commit {
   file(path: "${PLAN_PATH}") { object { ... on Blob { text isTruncated isBinary } } }
-  blame(path: "${PLAN_PATH}") { ranges { startingLine endingLine commit { committedDate } } }
+  blame(path: "${PLAN_PATH}") { ranges { startingLine endingLine commit { oid committedDate } } }
 }`;
 }
 
@@ -109,11 +114,13 @@ const toCommit = (node: CommitNode): Commit => ({
 function toPlanFile(commit: PlanCommit | null | undefined): PlanFile | null {
   const blob = commit?.file?.object;
   if (!blob || blob.isTruncated || blob.isBinary || blob.text === null) return null;
-  const lineDates: (string | null)[] = [];
+  const lines: PlanFile["lines"] = [];
   for (const { startingLine, endingLine, commit: changed } of commit.blame.ranges) {
-    for (let line = startingLine; line <= endingLine; line++) lineDates[line - 1] = changed.committedDate;
+    for (let line = startingLine; line <= endingLine; line++) {
+      lines[line - 1] = { date: changed.committedDate, commit: changed.oid };
+    }
   }
-  return { text: blob.text, lineDates };
+  return { text: blob.text, lines };
 }
 
 export function createGitHub({ fetch: send, token }: { fetch: typeof fetch; token: string }): GitHub {
@@ -185,6 +192,7 @@ export function createGitHub({ fetch: send, token }: { fetch: typeof fetch; toke
       return {
         installed: own.length > 0,
         repos: repos.map((repo) => ({
+          id: repo.id,
           nameWithOwner: repo.full_name,
           name: repo.name,
           url: repo.html_url,
@@ -198,8 +206,8 @@ export function createGitHub({ fetch: send, token }: { fetch: typeof fetch; toke
       const { defaultBranchRef: main, pullRequests } = await query<Overview>(repo, OVERVIEW_QUERY);
       const commits = new Map<string, string>();
       const planId = (node: CommitNode | null | undefined) => {
-        const blob = node?.file?.object?.oid;
-        if (node && blob && !commits.has(blob)) commits.set(blob, node.oid);
+        const { oid: blob, byteSize = 0 } = node?.file?.object ?? {};
+        if (node && blob && byteSize <= MAX_PLAN_BYTES && !commits.has(blob)) commits.set(blob, node.oid);
         return blob ?? null;
       };
       const mainPlan = planId(main?.target);
@@ -214,7 +222,8 @@ export function createGitHub({ fetch: send, token }: { fetch: typeof fetch; toke
         commits: main?.target.history.nodes.map(toCommit) ?? [],
         plan: planOf(mainPlan),
         planProblem:
-          mainPlan !== null && !planOf(mainPlan) ? `${PLAN_PATH} is too large or isn't text` : null,
+          mainPlan !== null && !planOf(mainPlan) ? `${PLAN_PATH} is over 64 KB or isn't text` : null,
+        planHistory: main?.target.planHistory?.nodes.map(({ oid }) => oid) ?? [],
         prCount: pullRequests.totalCount,
         prs: pullRequests.nodes.map((pr, index): PullRequest => {
           const head = pr.headRef?.target ?? null;

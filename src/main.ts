@@ -37,7 +37,10 @@ server.on("error", (error: NodeJS.ErrnoException) =>
       : error.message,
   ),
 );
-setInterval(() => tracker.prune(), 60_000).unref();
+setInterval(() => {
+  tracker.prune();
+  store.dropExpired();
+}, 60_000).unref();
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {

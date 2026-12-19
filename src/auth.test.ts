@@ -210,10 +210,10 @@ test("signing out works when GitHub can't be reached", async () => {
 
 test("deleting an account revokes the app's access, then removes the person", async () => {
   const session = await signIn();
-  store.mark(7, "ann/app", "pinned");
+  store.mark(7, 11, "pinned");
   now += 9 * HOUR;
   calls = [];
-  await auth.deleteAccount(session);
+  expect(await auth.deleteAccount(session)).toBe(true);
   expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
     "POST https://github.com/login/oauth/access_token",
     "DELETE https://api.github.com/applications/client-id/grant",
@@ -225,10 +225,20 @@ test("deleting an account revokes the app's access, then removes the person", as
 
 test("deleting an account works when GitHub can't be reached", async () => {
   const session = await signIn();
-  store.mark(7, "ann/app", "pinned");
+  store.mark(7, 11, "pinned");
   now += 9 * HOUR;
   respond = () => Promise.reject(new TypeError("fetch failed"));
-  await auth.deleteAccount(session);
+  expect(await auth.deleteAccount(session)).toBe(false);
   expect(store.tokens(session.key)).toBeNull();
   expect(store.settings(7).pinned).toEqual([]);
+});
+
+test("signing out while the token is being renewed revokes the new one too", async () => {
+  const session = await signIn();
+  now += 8 * HOUR;
+  const renewing = auth.accessToken(session).catch((error: unknown) => error);
+  await auth.signOut(session);
+  expect(await renewing).toMatchObject({ problem: "signed-out" });
+  const revoked = calls.filter((call) => call.method === "DELETE").map((call) => call.body["access_token"]);
+  expect(revoked).toContain("ghu_renewed");
 });

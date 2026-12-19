@@ -171,11 +171,11 @@ test("a code GitHub refuses returns to sign-in with a message", async () => {
 test("two people signed in at once never see each other's data", async () => {
   const [ann, bob] = [browser(), browser()];
   await Promise.all([ann.signIn("ann"), bob.signIn("bob")]);
-  await ann.post("/repos/ann/ann-old/pin");
-  await bob.post("/repos/ann/ann-app/hide");
+  await ann.post("/repos/101/pin");
+  await bob.post("/repos/100/hide");
   const [annPage, bobPage] = await Promise.all([ann.text("/"), bob.text("/")]);
-  expect(annPage).toContain('action="/repos/ann/ann-old/unpin"');
-  expect(annPage).toContain('action="/repos/ann/ann-app/hide"');
+  expect(annPage).toContain('action="/repos/101/unpin"');
+  expect(annPage).toContain('action="/repos/100/hide"');
   expect(annPage).not.toContain("bob");
   expect(bobPage).toContain("bob-site");
   expect(bobPage).not.toContain("ann-");
@@ -205,7 +205,7 @@ test("coming back from choosing repos reloads them", async () => {
 });
 
 test("signed out, changes do nothing", async () => {
-  for (const path of ["/refresh", "/sign-out", "/delete-account", "/repos/ann/ann-app/pin"]) {
+  for (const path of ["/refresh", "/sign-out", "/delete-account", "/repos/100/pin"]) {
     const response = await browser().post(path);
     expect([response.status, response.headers.get("location")]).toEqual([303, "/"]);
   }
@@ -215,8 +215,34 @@ test("signed out, changes do nothing", async () => {
 test("an unknown action is not found", async () => {
   const ann = browser();
   await ann.signIn("ann");
-  expect((await ann.post("/repos/ann/ann-app/explode")).status).toBe(404);
+  expect((await ann.post("/repos/100/explode")).status).toBe(404);
   expect((await ann.get("/nope")).status).toBe(404);
+});
+
+test("two tabs opened after the GitHub token expired both load, with one renewal", async () => {
+  const ann = browser();
+  await ann.signIn("ann");
+  now += 9 * 3_600_000;
+  github.requests.length = 0;
+  const pages = await Promise.all([ann.text("/"), ann.text("/")]);
+  for (const page of pages) expect(page).toContain("ann-app");
+  expect(github.requests.filter((request) => request.includes("access_token"))).toHaveLength(1);
+});
+
+test("works behind a proxy that handles https", async () => {
+  start("https://tracker.example");
+  const response = await app.request("http://tracker.example/sign-in", {
+    method: "POST",
+    headers: { origin: "https://tracker.example" },
+  });
+  expect(response.status).toBe(303);
+  expect(response.headers.getSetCookie()[0]).toMatch(/^__Host-sign-in=.*; Secure/);
+});
+
+test("repo addresses that aren't numbers are not found", async () => {
+  const ann = browser();
+  await ann.signIn("ann");
+  expect((await ann.post("/repos/1e2/pin")).status).toBe(404);
 });
 
 test("signing out ends the session for a copied cookie too", async () => {
@@ -236,8 +262,10 @@ test("signing out ends the session for a copied cookie too", async () => {
 test("deleting an account removes everything kept about the person", async () => {
   const ann = browser();
   await ann.signIn("ann");
-  await ann.post("/repos/ann/ann-app/pin");
-  await ann.post("/delete-account");
+  await ann.post("/repos/100/pin");
+  const response = await ann.post("/delete-account");
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain("https://github.com/settings/installations");
   expect(github.requests).toContain("DELETE /applications/id/grant");
   expect(store.settings(1).pinned).toEqual([]);
   expect(await ann.text("/")).toContain('action="/sign-in"');

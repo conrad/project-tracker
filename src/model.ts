@@ -2,10 +2,13 @@
 
 export type Commit = { headline: string; date: string; url: string };
 
+/** When a line last changed, and in which commit (by its ID). */
+export type LineChange = { date: string; commit: string };
+
 export type PlanFile = {
   text: string;
-  /** When each line last changed: `lineDates[line - 1]`. */
-  lineDates: (string | null)[];
+  /** `lines[line - 1]` */
+  lines: (LineChange | undefined)[];
 };
 
 export type PullRequest = {
@@ -22,6 +25,8 @@ export type PullRequest = {
 };
 
 export type RepoSummary = {
+  /** GitHub's number for the repo, which stays the same when it's renamed. */
+  id: number;
   nameWithOwner: string;
   name: string;
   url: string;
@@ -35,6 +40,8 @@ export type RepoDetail = {
   commits: Commit[];
   plan: PlanFile | null;
   planProblem: string | null;
+  /** Commits on the default branch that changed the plan, newest first. */
+  planHistory: string[];
   prs: PullRequest[];
   /** All open PRs, which can be more than `prs` holds. */
   prCount: number;

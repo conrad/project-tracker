@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Auth } from "./auth.ts";
 import { GitHubError } from "./errors.ts";
-import { dashboardPage, planHelpPage, privacyPage, signInPage } from "./page.ts";
+import { accountDeletedPage, dashboardPage, planHelpPage, privacyPage, signInPage } from "./page.ts";
 import { SESSION_MS, type Session, type Store } from "./store.ts";
 import type { Action, Tracker } from "./tracker.ts";
 
@@ -102,11 +102,11 @@ export function createApp(deps: {
     return home(c);
   });
 
-  app.post("/repos/:owner/:name/:action", async (c) => {
-    const { owner, name, action } = c.req.param();
+  app.post("/repos/:id{[0-9]+}/:action", async (c) => {
+    const { id, action } = c.req.param();
     if (!ACTIONS.has(action)) return c.notFound();
     const session = sessionOf(c);
-    if (session) await tracker.change(session, action as Action, `${owner}/${name}`);
+    if (session) await tracker.change(session, action as Action, Number(id));
     return home(c);
   });
 
@@ -123,11 +123,10 @@ export function createApp(deps: {
   app.post("/delete-account", async (c) => {
     const session = sessionOf(c);
     deleteCookie(c, sessionCookie, cookieOptions);
-    if (session) {
-      await auth.deleteAccount(session);
-      tracker.forget(session.userId);
-    }
-    return home(c);
+    if (!session) return home(c);
+    const signInEnded = await auth.deleteAccount(session);
+    tracker.forget(session.userId);
+    return c.html(accountDeletedPage(signInEnded));
   });
 
   app.notFound((c) => c.text("Not found", 404));

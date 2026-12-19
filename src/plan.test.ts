@@ -112,3 +112,63 @@ test("warns about duplicate IDs and unknown needs, in line order", () => {
 test.each(["", "# Plan\n\nSome prose.\n"])("warns when there are no tasks", (text) => {
   expect(parsePlan(text)).toEqual({ milestones: [], warnings: [{ line: 1, message: "No tasks found" }] });
 });
+
+test("inline code that starts with three backticks doesn't open a fence", () => {
+  expect(tasks("- [x] A1: X\n```pnpm test``` first\n- [ ] A2: Y")).toHaveLength(2);
+});
+
+test("warns about a fence or comment that is never closed", () => {
+  expect(parsePlan("- [ ] A1: X\n```\n- [ ] A2: Y").warnings).toEqual([
+    { line: 2, message: "Code block is never closed, so nothing after it is read" },
+  ]);
+  expect(parsePlan("- [ ] A1: X\n<!-- later\n- [ ] A2: Y").warnings).toEqual([
+    { line: 2, message: "Comment is never closed, so nothing after it is read" },
+  ]);
+});
+
+test("ignores tasks and headings inside comments, and keeps line numbers right", () => {
+  const plan = parsePlan("<!-- generated -->\n- [ ] A1: X\n<!--\n## Old\n- [x] A9: No\n-->\n- [ ] A2: Y");
+  expect(plan.milestones).toMatchObject([{ title: "Tasks", tasks: [{ id: "A1" }, { id: "A2", line: 7 }] }]);
+  expect(plan.warnings).toEqual([]);
+});
+
+test("a comment marker inside a fence, or a fence inside a comment, is just text", () => {
+  expect(tasks("```\n<!--\n```\n- [ ] A1: X")).toHaveLength(1);
+  expect(tasks("<!--\n```\n-->\n- [ ] A1: X")).toHaveLength(1);
+});
+
+test("leaves a comment out of a task's title", () => {
+  expect(tasks("- [ ] A1: X (needs A2) <!-- note -->\n- [ ] A2: Y")[0]).toMatchObject({
+    title: "X",
+    needs: ["A2"],
+  });
+});
+
+test("counts a checkbox indented by one space, as Markdown does", () => {
+  expect(tasks("- [x] A1: X\n - [ ] A2: Y")).toHaveLength(2);
+});
+
+test("warns when a milestone's only checkboxes are indented", () => {
+  expect(parsePlan("## M1: A\n  - [ ] A1: X\n## M2: B\n- [ ] B1: Y\n  - [ ] note").warnings).toEqual([
+    { line: 2, message: "Indented checkboxes aren't counted as tasks" },
+  ]);
+});
+
+test("skips lines too long to be a task, and says so", () => {
+  const long = `- [ ] A2: ${"x".repeat(2100)}`;
+  const plan = parsePlan(`- [ ] A1: X\n${long}\n${"prose ".repeat(500)}`);
+  expect(plan.milestones[0]?.tasks).toHaveLength(1);
+  expect(plan.warnings).toEqual([{ line: 2, message: "Line is too long to read" }]);
+});
+
+test.each([
+  ["brackets", `- [ ] A: ${"[".repeat(60_000)} (x)`],
+  ["spaces after a task", `- [ ] A${" ".repeat(60_000)}x`],
+  ["spaces in a heading", `## A${" ".repeat(60_000)}x`],
+  ["hashes in a heading", `## A ${"# ".repeat(30_000)}x`],
+  ["many awkward lines", `- [ ] A: ${"[(".repeat(900)} (x)\n`.repeat(34)],
+])("a hostile plan is read quickly: %s", (_, text) => {
+  const started = performance.now();
+  parsePlan(text);
+  expect(performance.now() - started).toBeLessThan(200);
+});

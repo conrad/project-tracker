@@ -3,6 +3,7 @@ import type { Commit, PlanFile, PullRequest, RepoDetail, RepoSummary } from "./m
 import { buildProject } from "./project.ts";
 
 const REPO: RepoSummary = {
+  id: 1,
   nameWithOwner: "me/app",
   name: "app",
   url: "https://github.com/me/app",
@@ -16,10 +17,10 @@ const commit = (headline: string, date: string): Commit => ({
 });
 const DAY = (day: number) => `2026-12-${String(day).padStart(2, "0")}T12:00:00Z`;
 
-/** A plan under one milestone unless it has its own headings. Every line is dated `day`. */
-function plan(text: string, day = 1): PlanFile {
+/** A plan under one milestone unless it has its own headings. Every line was last changed on `day`, by `commit`. */
+function plan(text: string, day = 1, commit = "branch"): PlanFile {
   const full = text.includes("## ") ? text : `## M1: Build\n${text}`;
-  return { text: full, lineDates: full.split("\n").map(() => DAY(day)) };
+  return { text: full, lines: full.split("\n").map(() => ({ date: DAY(day), commit })) };
 }
 const pr = (number: number, base: string, head: string, more: Partial<PullRequest> = {}): PullRequest => ({
   number,
@@ -40,6 +41,7 @@ const build = (detail: Partial<RepoDetail>) =>
     commits: [],
     plan: null,
     planProblem: null,
+    planHistory: [],
     prs: [],
     prCount: detail.prs?.length ?? 0,
     ...detail,
@@ -139,6 +141,56 @@ test("adds tasks that only an open PR's plan has, once", () => {
   expect(project.overall).toEqual({ done: 1, inReview: 1, total: 4 });
 });
 
+test("tasks and ticks a PR only inherited from an old default branch don't count", () => {
+  const project = build({
+    plan: plan("- [ ] A1: Reopened\n- [ ] A3: Z", 5, "new-main"),
+    planHistory: ["new-main", "old-main"],
+    prs: [
+      pr(1, "main", "stale", {
+        plan: plan("- [x] A1: Reopened\n- [ ] A2: Removed\n- [ ] A3: Z", 1, "old-main"),
+      }),
+    ],
+  });
+  expect(project.milestones[0]?.tasks.map((t) => `${t.id} ${t.state}`)).toEqual(["A1 ready", "A3 ready"]);
+});
+
+test("a plan removed from the default branch isn't brought back by an old PR", () => {
+  const prs = [pr(1, "main", "stale", { plan: plan("- [x] A1: X", 1, "old-main") })];
+  expect(build({ planHistory: ["removed", "old-main"], prs })).toMatchObject({
+    overall: null,
+    notices: ["No docs/plan.md"],
+  });
+});
+
+test("a PR's tick doesn't count for tasks that share an ID", () => {
+  const project = build({
+    plan: plan("- [ ] A1: One\n- [ ] A1: Two\n- [ ] A2: Z (needs A1)"),
+    prs: [pr(1, "main", "a", { plan: plan("- [x] A1: One\n- [ ] A1: Two\n- [ ] A2: Z (needs A1)") })],
+  });
+  expect(project.milestones[0]?.tasks.map((t) => t.state)).toEqual(["ready", "ready", "waiting"]);
+});
+
+test("a task isn't ready while one of two tasks with the ID it needs is open", () => {
+  expect(states({ plan: plan("- [x] A1: One\n- [ ] A1: Two\n- [ ] A2: Z (needs A1)") })["A2"]).toBe(
+    "waiting",
+  );
+});
+
+test("tasks without IDs are matched within their milestone", () => {
+  const text = "## A\n- [ ] Write tests\n## B\n- [ ] Write tests";
+  const prs = [pr(1, "main", "a", { plan: plan(text.replace("[ ]", "[x]")) })];
+  const project = build({ plan: plan(text), prs });
+  expect(project.milestones.map((m) => m.tasks[0]?.state)).toEqual(["in-review", "ready"]);
+});
+
+test("mistakes in a plan that's only on a PR branch are shown", () => {
+  const prs = (text: string) => [pr(8, "main", "a", { plan: plan(text) })];
+  expect(build({ prs: prs("- [x] A1: X\n- [ ] A1: Y") }).notices).toEqual([
+    "docs/plan.md in #8, line 3: Duplicate ID A1",
+  ]);
+  expect(build({ prs: prs("nothing") }).notices).toEqual(["docs/plan.md in #8, line 1: No tasks found"]);
+});
+
 test("matches tasks without an ID by title", () => {
   expect(
     build({ plan: plan("- [ ] Do it"), prs: [pr(1, "main", "a", { plan: plan("- [x] Do it") })] }).overall,
@@ -174,7 +226,7 @@ test("shows the last milestone still in review when nothing is left to start", (
 
 test("last is the newest ticked task, on the default branch or in review", () => {
   const main = plan("- [x] A1: X\n- [x] A2: Y\n- [ ] A3: Z");
-  main.lineDates = [DAY(1), DAY(5), DAY(5), DAY(9)];
+  main.lines = [DAY(1), DAY(5), DAY(5), DAY(9)].map((date) => ({ date, commit: "main" }));
   expect(build({ plan: main, commits: [commit("later", DAY(9))] }).last).toMatchObject({
     text: "A2 Y",
     date: DAY(5),
@@ -240,7 +292,7 @@ test("shows plan mistakes with their line", () => {
   expect(build({ plan: plan("- [ ] M1-01: A\n- [ ] M1-01: B") }).notices).toEqual([
     "docs/plan.md line 3: Duplicate ID M1-01",
   ]);
-  expect(build({ plan: { text: "# Plan", lineDates: [] } }).notices).toEqual([
+  expect(build({ plan: { text: "# Plan", lines: [] } }).notices).toEqual([
     "docs/plan.md line 1: No tasks found",
   ]);
 });

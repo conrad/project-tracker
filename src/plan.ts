@@ -83,42 +83,88 @@ function checkIds(tasks: PlanTask[]): PlanWarning[] {
   return warnings;
 }
 
+/** Longer lines aren't tasks anyone wrote, and are slow to match. */
+const MAX_LINE = 2000;
+
+type Open = { line: number; kind: "Code block" | "Comment"; closes: (content: string) => boolean };
+
+/** Whether the line starts a block that Markdown shows as it is, or not at all. */
+function opensBlock(content: string, line: number): Open | null {
+  // With another backtick after it, three backticks are inline code.
+  const fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(content)?.[1];
+  if (fence) {
+    return {
+      line,
+      kind: "Code block",
+      closes: (later) => {
+        const marker = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(later)?.[1];
+        return marker !== undefined && marker.startsWith(fence);
+      },
+    };
+  }
+  if (!/^ {0,3}<!--/.test(content) || content.includes("-->")) return null;
+  return { line, kind: "Comment", closes: (later) => later.includes("-->") };
+}
+
 /** Reads the `docs/plan.md` format: a `##` heading per milestone and a top-level checkbox per task. */
 export function parsePlan(text: string): Plan {
   const milestones: Milestone[] = [];
+  const warnings: PlanWarning[] = [];
   let current: Milestone | null = null;
-  let fence: string | null = null;
+  let open: Open | null = null;
+  let indented: number | null = null;
 
-  text
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .forEach((content, index) => {
-      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
-      if (fence !== null) {
-        const closes = marker && marker[1]!.startsWith(fence) && marker[2]!.trim() === "";
-        if (closes) fence = null;
-        return;
-      }
-      if (marker) {
-        fence = marker[1]!;
-        return;
-      }
-      const heading = /^##\s+(.+?)(?:\s+#+)?\s*$/.exec(content);
-      if (heading) {
-        current = { title: plainText(heading[1]!), tasks: [] };
-        milestones.push(current);
-        return;
-      }
-      const checkbox = /^[-*+] +\[([ xX])\] +(.*\S)\s*$/.exec(content);
-      if (!checkbox) return;
-      if (!current) {
-        current = { title: "Tasks", tasks: [] };
-        milestones.push(current);
-      }
-      current.tasks.push(parseTask(checkbox[2]!, checkbox[1] !== " ", index + 1));
-    });
+  const endMilestone = () => {
+    if (indented !== null && !current?.tasks.length) {
+      warnings.push({ line: indented, message: "Indented checkboxes aren't counted as tasks" });
+    }
+    indented = null;
+  };
+  const startMilestone = (title: string) => {
+    endMilestone();
+    current = { title, tasks: [] };
+    milestones.push(current);
+    return current;
+  };
+
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (const [index, full] of lines.entries()) {
+    const line = index + 1;
+    if (full.length > MAX_LINE) {
+      if (open?.closes(full)) open = null;
+      else if (!open && /^(##| ?[-*+] +\[)/.test(full))
+        warnings.push({ line, message: "Line is too long to read" });
+      continue;
+    }
+    if (open) {
+      if (open.closes(full)) open = null;
+      continue;
+    }
+    open = opensBlock(full, line);
+    if (open) continue;
+
+    const content = full.replace(/<!--.*?-->/g, "").trimEnd();
+    if (/^##\s/.test(content)) {
+      startMilestone(plainText(content.slice(2).trim().replace(/\s#+$/, "")));
+      continue;
+    }
+    const checkbox = /^( *)[-*+] +\[([ xX])\] +(.+)$/.exec(content);
+    if (!checkbox) continue;
+    // Two spaces or more put it inside the item above.
+    if (checkbox[1]!.length > 1) {
+      indented ??= line;
+      continue;
+    }
+    (current ?? startMilestone("Tasks")).tasks.push(parseTask(checkbox[3]!, checkbox[2] !== " ", line));
+  }
+  endMilestone();
+  if (open) {
+    const message = `${open.kind} is never closed, so nothing after it is read`;
+    warnings.push({ line: open.line, message });
+  }
 
   const withTasks = milestones.filter((milestone) => milestone.tasks.length > 0);
-  if (withTasks.length === 0) return { milestones: [], warnings: [{ line: 1, message: "No tasks found" }] };
-  return { milestones: withTasks, warnings: checkIds(withTasks.flatMap((milestone) => milestone.tasks)) };
+  warnings.push(...checkIds(withTasks.flatMap((milestone) => milestone.tasks)));
+  if (withTasks.length === 0 && warnings.length === 0) warnings.push({ line: 1, message: "No tasks found" });
+  return { milestones: withTasks, warnings: warnings.toSorted((a, b) => a.line - b.line) };
 }

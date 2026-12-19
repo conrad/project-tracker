@@ -17,7 +17,7 @@ export type TrackerState = { snapshot: Snapshot | null; settings: Settings; prob
 export type Action = "pin" | "unpin" | "hide" | "unhide";
 export type Tracker = {
   load(session: Session, options?: { force?: boolean }): Promise<TrackerState>;
-  change(session: Session, action: Action, repo: string): Promise<void>;
+  change(session: Session, action: Action, repoId: number): Promise<void>;
   /** Drops a person's data from memory. */
   forget(userId: number): void;
   /** Drops everyone's data older than five minutes, and returns how many people that was. */
@@ -30,17 +30,25 @@ type Person = { snapshot: Snapshot | null; loading: Map<string, Promise<void>> }
 const KEEP_MS = 5 * 60_000;
 const READS_AT_ONCE = 6;
 /** Problems with one repo that would be the same for every repo. */
-const AFFECTS_ALL = new Set<GitHubProblem>(["signed-out", "offline", "rate-limited"]);
+const AFFECTS_ALL = new Set<GitHubProblem>(["signed-out", "rate-limited"]);
 
 async function readDetails(github: GitHub, repos: RepoSummary[]): Promise<Map<string, RepoResult>> {
   const results = new Map<string, RepoResult>();
   const queue = [...repos];
+  let unreachable = 0;
+  let reached = 0;
   const readNext = async () => {
     for (let repo = queue.shift(); repo; repo = queue.shift()) {
       try {
         results.set(repo.nameWithOwner, { detail: await github.readRepo(repo) });
+        reached++;
       } catch (error) {
-        if (!(error instanceof GitHubError) || AFFECTS_ALL.has(error.problem)) {
+        const isOffline = error instanceof GitHubError && error.problem === "offline";
+        if (isOffline) unreachable++;
+        else reached++;
+        // One repo can time out on its own. When none answer, GitHub itself can't be reached.
+        const allOffline = reached === 0 && unreachable >= Math.min(READS_AT_ONCE, repos.length);
+        if (!(error instanceof GitHubError) || AFFECTS_ALL.has(error.problem) || allOffline) {
           queue.length = 0;
           throw error;
         }
@@ -70,16 +78,15 @@ export function createTracker(deps: {
   }
 
   async function update(person: Person, session: Session, force: boolean): Promise<void> {
-    const reload = force || !isFresh(person);
-    if (!reload && missingDetails(person.snapshot!, session.userId).length === 0) return;
+    // Held here because another load can drop the person's data while this one waits.
+    const kept = !force && isFresh(person) ? person.snapshot : null;
+    if (kept && missingDetails(kept, session.userId).length === 0) return;
     const github = deps.github(await auth.accessToken(session));
-    const snapshot = reload
-      ? {
-          loadedAt: now(),
-          ...(await github.listRepos(session.userId)),
-          details: new Map<string, RepoResult>(),
-        }
-      : person.snapshot!;
+    const snapshot = kept ?? {
+      loadedAt: now(),
+      ...(await github.listRepos(session.userId)),
+      details: new Map<string, RepoResult>(),
+    };
     const details = await readDetails(github, missingDetails(snapshot, session.userId));
     person.snapshot = { ...snapshot, details: new Map([...snapshot.details, ...details]) };
   }
@@ -109,13 +116,13 @@ export function createTracker(deps: {
 
   return {
     load,
-    async change(session, action, repo) {
+    async change(session, action, repoId) {
       const { snapshot, settings } = await load(session);
-      if (!snapshot?.repos.some(({ nameWithOwner }) => nameWithOwner === repo)) return;
-      if (action === "pin") store.mark(session.userId, repo, "pinned");
-      else if (action === "hide") store.mark(session.userId, repo, "hidden");
-      else if (settings[action === "unpin" ? "pinned" : "hidden"].includes(repo))
-        store.mark(session.userId, repo, null);
+      if (!snapshot?.repos.some(({ id }) => id === repoId)) return;
+      if (action === "pin") store.mark(session.userId, repoId, "pinned");
+      else if (action === "hide") store.mark(session.userId, repoId, "hidden");
+      else if (settings[action === "unpin" ? "pinned" : "hidden"].includes(repoId))
+        store.mark(session.userId, repoId, null);
     },
     forget(userId) {
       people.delete(userId);

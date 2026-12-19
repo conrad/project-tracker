@@ -82,7 +82,11 @@ Clicking a project expands it: all milestones and tasks, overall progress, and r
 4. Any `needs` task not done or in review: **waiting**.
 5. Otherwise: **ready**.
 
-A task found only in an open PR's plan is shown and counted as part of the plan.
+A task found only in an open PR's plan is shown and counted as part of the plan. Only lines the PR itself changed
+count, judged by the commit that last changed each line. Otherwise an old branch would bring back tasks that the
+default branch has since removed or reopened.
+
+When two tasks share an ID, a PR's tick counts for neither, and the card warns about the ID.
 
 **Progress bar.** Done tasks fill the bar; in-review tasks are a lighter segment *(my call)*. The count is
 done plus in review, out of all tasks. The card shows the current milestone, which is the first with a task
@@ -102,6 +106,9 @@ Cards show up to five, then "and N more".
 **Problems are visible.**
 - No plan file: "No docs/plan.md", with last activity and PRs still shown.
 - A plan with no tasks, duplicate IDs, or a `needs` pointing to an unknown ID: a warning naming the line.
+- Unclosed code blocks and comments, and a milestone whose only checkboxes are indented: a warning naming the line.
+- Plans over 64 KB aren't read, and lines over 2,000 characters are skipped, each with a notice. At most 100 repos
+  are shown. This stops one person's files from slowing the site for everyone.
 - One repo failing to load doesn't affect the others.
 - GitHub unreachable: the last loaded data with its time if it's still in memory, otherwise a plain message.
 - GitHub access expired or removed: back to the sign-in page, with the reason.
@@ -116,7 +123,8 @@ Cards show up to five, then "and N more".
   links to the same GitHub page to change the choice.
 - A person sees only what their own GitHub token returns, filtered to repos they own.
 - Sign out ends that session and revokes its GitHub token.
-- "Delete my data" removes the person's account, pins and sessions, and revokes the app's access to their account.
+- "Delete my data" removes the person's account, pins and sessions, and ends the app's sign-in with GitHub. The next
+  page says whether GitHub confirmed that, and how to uninstall the app, which only the person can do.
 
 ## Approaches
 

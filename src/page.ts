@@ -60,7 +60,7 @@ const button = (path: string, label: string, className = ""): Html =>
   html`<form method="post" action="${path}"><button class="${className}">${label}</button></form>`;
 
 const markButton = (repo: RepoSummary, action: Action, label: string): Html =>
-  html`<form method="post" action="/repos/${repo.nameWithOwner}/${action}">
+  html`<form method="post" action="/repos/${repo.id}/${action}">
     <button class="small" aria-label="${label} ${repo.name}">${label}</button>
   </form>`;
 
@@ -255,7 +255,7 @@ function repoSections(
   }
   const { active, quiet, other, hidden } = selectRepos(snapshot.repos, settings, now);
   const resultOf = (repo: RepoSummary) => snapshot.details.get(repo.nameWithOwner);
-  return html`${active.map((repo) => card(repo, resultOf(repo), settings.pinned.includes(repo.nameWithOwner), now))}
+  return html`${active.map((repo) => card(repo, resultOf(repo), settings.pinned.includes(repo.id), now))}
   ${active.length === 0 && html`<p class="card">No repos pushed in the last 30 days. Pin one below.</p>`}
   ${
     quiet.length > 0 &&
@@ -299,8 +299,8 @@ export function dashboardPage(options: {
         <details>
           <summary>Delete my data</summary>
           <p>
-            This removes your pins, hidden repos and sign-ins here, and this app's access to your GitHub
-            account.
+            This removes your pins, hidden repos and sign-ins here, and ends this app's sign-in with GitHub.
+            The next page shows how to uninstall it from your GitHub account too.
           </p>
           ${button("/delete-account", "Delete my data", "danger")}
         </details>
@@ -353,6 +353,23 @@ export const planHelpPage = (): Html =>
       </ul>`,
   );
 
+export const accountDeletedPage = (signInEnded: boolean): Html =>
+  infoPage(
+    "Your data is deleted",
+    html`<p>Your pins, hidden repos and sign-ins are gone from this site.</p>
+      ${
+        !signInEnded &&
+        html`<p class="banner" role="status">
+          This site couldn't reach GitHub to end this app's sign-in. You can end it under
+          <a href="https://github.com/settings/apps/authorizations">Authorized GitHub Apps</a>.
+        </p>`
+      }
+      <p>
+        The app is still installed on your GitHub account. To remove it, uninstall it under
+        <a href="https://github.com/settings/installations">Installed GitHub Apps</a>.
+      </p>`,
+  );
+
 export const privacyPage = (): Html =>
   infoPage(
     "Privacy",
@@ -371,7 +388,8 @@ export const privacyPage = (): Html =>
       <p>Only the ones that keep you signed in. There's no tracking, and nothing is shared with anyone.</p>
       <h2>Removing it</h2>
       <p>
-        "Delete my data", at the bottom of your dashboard, removes everything above and this app's access to
-        your GitHub account.
+        "Delete my data", at the bottom of your dashboard, removes everything above and ends this app's
+        sign-in with GitHub. To uninstall the app as well, use
+        <a href="https://github.com/settings/installations">your GitHub settings</a>.
       </p>`,
   );

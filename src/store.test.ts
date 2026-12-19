@@ -42,12 +42,12 @@ afterEach(() => {
 test("keeps sessions and marks after reopening", () => {
   const first = open();
   const id = first.signIn(ann, tokens("a"));
-  first.mark(1, "ann/app", "pinned");
+  first.mark(1, 11, "pinned");
   first.close();
   opened = [];
   const second = open();
   expect(second.session(id)).toMatchObject({ userId: 1, login: "ann", tokens: tokens("a") });
-  expect(second.settings(1)).toEqual({ pinned: ["ann/app"], hidden: [] });
+  expect(second.settings(1)).toEqual({ pinned: [11], hidden: [] });
 });
 
 test("gives every sign-in its own unguessable session", () => {
@@ -137,34 +137,48 @@ test("marks belong to one person, and a repo has one mark at a time", () => {
   const store = open();
   store.signIn(ann, tokens("a"));
   store.signIn(bob, tokens("b"));
-  store.mark(1, "shared/app", "pinned");
+  store.mark(1, 33, "pinned");
   expect(store.settings(2)).toEqual({ pinned: [], hidden: [] });
-  store.mark(1, "shared/app", "hidden");
-  expect(store.settings(1)).toEqual({ pinned: [], hidden: ["shared/app"] });
-  store.mark(1, "shared/app", null);
+  store.mark(1, 33, "hidden");
+  expect(store.settings(1)).toEqual({ pinned: [], hidden: [33] });
+  store.mark(1, 33, null);
   expect(store.settings(1)).toEqual({ pinned: [], hidden: [] });
+});
+
+test("a mark for someone who was just deleted is ignored", () => {
+  const store = open();
+  store.mark(99, 11, "pinned");
+  expect(store.settings(99)).toEqual({ pinned: [], hidden: [] });
+});
+
+test("expired sessions can be removed without anyone signing in", () => {
+  const store = open();
+  store.signIn(ann, tokens("a"));
+  expect(store.dropExpired()).toBe(0);
+  now += 30 * DAY;
+  expect(store.dropExpired()).toBe(1);
 });
 
 test("deleting a person removes their sessions and marks, and nobody else's", () => {
   const store = open();
   const a = store.signIn(ann, tokens("a"));
   const b = store.signIn(bob, tokens("b"));
-  store.mark(1, "ann/app", "pinned");
-  store.mark(2, "bob/app", "pinned");
+  store.mark(1, 11, "pinned");
+  store.mark(2, 22, "pinned");
   store.deleteUser(1);
   expect(store.session(a)).toBeNull();
   expect(store.settings(1)).toEqual({ pinned: [], hidden: [] });
   expect(store.session(b)).not.toBeNull();
-  expect(store.settings(2).pinned).toEqual(["bob/app"]);
+  expect(store.settings(2).pinned).toEqual([22]);
 });
 
 test("a changed GitHub login is picked up at the next sign-in, and marks stay", () => {
   const store = open();
   const first = store.signIn(ann, tokens("a"));
-  store.mark(1, "ann/app", "pinned");
+  store.mark(1, 11, "pinned");
   store.signIn({ id: 1, login: "annie" }, tokens("b"));
   expect(store.session(first)?.login).toBe("annie");
-  expect(store.settings(1).pinned).toEqual(["ann/app"]);
+  expect(store.settings(1).pinned).toEqual([11]);
 });
 
 test("refuses a key of the wrong length", () => {

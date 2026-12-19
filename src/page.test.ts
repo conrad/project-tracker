@@ -1,12 +1,14 @@
 import { expect, test } from "vitest";
 import type { PullRequest, RepoDetail, RepoSummary } from "./model.ts";
-import { dashboardPage, planHelpPage, privacyPage, signInPage } from "./page.ts";
+import { accountDeletedPage, dashboardPage, planHelpPage, privacyPage, signInPage } from "./page.ts";
 import { parsePlan } from "./plan.ts";
 import type { RepoResult, Snapshot, TrackerState } from "./tracker.ts";
 
 const now = new Date("2026-12-19T12:00:00Z");
 const INSTALL = "https://github.com/apps/tracker/installations/new";
+const IDS = ["app", "onebox", "secretbox", "pyramid"];
 const repo = (name: string, daysAgo = 1, more: Partial<RepoSummary> = {}): RepoSummary => ({
+  id: IDS.indexOf(name) + 1,
   nameWithOwner: `ann/${name}`,
   name,
   url: `https://github.com/ann/${name}`,
@@ -20,12 +22,16 @@ const detail = (more: Partial<RepoDetail> = {}): { detail: RepoDetail } => ({
     commits: [],
     plan: null,
     planProblem: null,
+    planHistory: [],
     prs: [],
     prCount: more.prs?.length ?? 0,
     ...more,
   },
 });
-const planFile = (text: string) => ({ text, lineDates: text.split("\n").map(() => "2026-12-18T12:00:00Z") });
+const planFile = (text: string) => ({
+  text,
+  lines: text.split("\n").map(() => ({ date: "2026-12-18T12:00:00Z", commit: "c" })),
+});
 const pr = (number: number, more: Partial<PullRequest> = {}): PullRequest => ({
   number,
   title: `Change ${number}`,
@@ -191,19 +197,19 @@ test("one repo's error leaves the others alone", async () => {
 
 test("older and hidden repos can be searched and brought back", async () => {
   const repos: [RepoSummary][] = [[repo("onebox", 900)], [repo("pyramid", 900)], [repo("secretbox", 1)]];
-  const settings = { pinned: [], hidden: ["ann/secretbox"] };
+  const settings = { pinned: [], hidden: [3] };
   const page = await render(repos, { settings }, "BOX");
   expect(page).toContain('value="BOX"');
-  expect(page).toContain('action="/repos/ann/onebox/pin"');
-  expect(page).toContain('action="/repos/ann/secretbox/unhide"');
+  expect(page).toContain('action="/repos/2/pin"');
+  expect(page).toContain('action="/repos/3/unhide"');
   expect(page).not.toContain("pyramid");
   expect(textOf(await render(repos, { settings }, "zzz"))).toContain("No older or hidden repos match");
 });
 
 test("pinned repos can be unpinned", async () => {
-  const page = await render([[repo("app"), detail()]], { settings: { pinned: ["ann/app"], hidden: [] } });
-  expect(page).toContain('action="/repos/ann/app/unpin"');
-  expect(page).toContain('action="/repos/ann/app/hide"');
+  const page = await render([[repo("app"), detail()]], { settings: { pinned: [1], hidden: [] } });
+  expect(page).toContain('action="/repos/1/unpin"');
+  expect(page).toContain('action="/repos/1/hide"');
 });
 
 test.each([
@@ -253,4 +259,13 @@ test("the sign-in page has one button and shows a notice", async () => {
 
 test("the privacy page says what is kept", async () => {
   expect(textOf(String(await privacyPage()))).toContain("five minutes");
+});
+
+test("after deleting an account, says what is left to do on GitHub", async () => {
+  const done = String(await accountDeletedPage(true));
+  expect(done).toContain('href="https://github.com/settings/installations"');
+  expect(textOf(done)).not.toContain("couldn't");
+  const unreachable = String(await accountDeletedPage(false));
+  expect(textOf(unreachable)).toContain("couldn't reach GitHub to end this app's sign-in");
+  expect(unreachable).toContain('href="https://github.com/settings/apps/authorizations"');
 });

@@ -10,7 +10,8 @@ export type Auth = {
   /** A working GitHub token for the session, renewed first if it's about to expire. */
   accessToken(session: Session): Promise<string>;
   signOut(session: Session): Promise<void>;
-  deleteAccount(session: Session): Promise<void>;
+  /** Returns whether GitHub confirmed that the app's sign-in is gone. Everything kept here goes either way. */
+  deleteAccount(session: Session): Promise<boolean>;
 };
 
 const TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -65,6 +66,10 @@ export function createAuth(deps: {
   async function renew(key: string, refresh: string): Promise<string> {
     try {
       const tokens = await requestTokens({ grant_type: "refresh_token", refresh_token: refresh });
+      if (!store.tokens(key)) {
+        await revoke("token", tokens.access).catch(() => {});
+        throw new GitHubError("signed-out", "The session ended while its token was being renewed");
+      }
       store.saveTokens(key, tokens);
       return tokens.access;
     } catch (error) {
@@ -137,8 +142,11 @@ export function createAuth(deps: {
     async deleteAccount(session) {
       try {
         await revoke("grant", await accessToken(session));
+        return true;
       } catch (error) {
         if (!(error instanceof GitHubError)) throw error;
+        // GitHub had already ended it.
+        return error.problem === "signed-out";
       } finally {
         store.deleteUser(session.userId);
       }

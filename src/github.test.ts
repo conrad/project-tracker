@@ -5,6 +5,7 @@ import type { RepoSummary } from "./model.ts";
 
 const ME = 7;
 const REPO: RepoSummary = {
+  id: 11,
   nameWithOwner: "ann/app",
   name: "app",
   url: "https://github.com/ann/app",
@@ -29,6 +30,7 @@ function client(answer: (url: URL, body: GraphQLBody) => Response | Promise<Resp
 }
 
 const restRepo = (name: string, more: object = {}) => ({
+  id: 11,
   name,
   full_name: `ann/${name}`,
   html_url: `https://github.com/ann/${name}`,
@@ -60,6 +62,7 @@ test("lists the person's own repos from their own installation, across pages", a
   expect(installed).toBe(true);
   expect(repos).toHaveLength(147);
   expect(repos[0]).toEqual({
+    id: 11,
     nameWithOwner: "ann/secret",
     name: "secret",
     url: "https://github.com/ann/secret",
@@ -86,7 +89,7 @@ const commitNode = (headline: string, oid = "c".repeat(40), more: object = {}) =
   url: `https://github.com/ann/app/commit/${headline}`,
   ...more,
 });
-const planBlob = (oid: string) => ({ file: { object: { oid } } });
+const planBlob = (oid: string, byteSize = 100) => ({ file: { object: { oid, byteSize } } });
 const prNode = (number: number, target: object | null, more: object = {}) => ({
   number,
   title: `PR ${number}`,
@@ -105,6 +108,7 @@ const overview = (main: object | null, prs: object[] = [], totalCount = prs.leng
       target: {
         ...commitNode("main"),
         history: { nodes: [commitNode("newest"), commitNode("older")] },
+        planHistory: { nodes: [{ oid: "p2" }, { oid: "p1" }] },
         ...main,
       },
     },
@@ -117,7 +121,7 @@ const planCommit = (text: string | null, ranges: [number, number, string][], mor
     ranges: ranges.map(([startingLine, endingLine, committedDate]) => ({
       startingLine,
       endingLine,
-      commit: { committedDate },
+      commit: { oid: `at ${committedDate}`, committedDate },
     })),
   },
 });
@@ -144,8 +148,13 @@ test("reads commits, PRs and the plan with a date for each line", async () => {
     commits: [{ headline: "newest", date: "2026-12-01T00:00:00Z" }, { headline: "older" }],
     plan: {
       text: "a\nb\nc\n",
-      lineDates: ["2026-12-02T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z"],
+      lines: [
+        { date: "2026-12-02T00:00:00Z", commit: "at 2026-12-02T00:00:00Z" },
+        { date: "2026-12-02T00:00:00Z", commit: "at 2026-12-02T00:00:00Z" },
+        { date: "2026-12-03T00:00:00Z", commit: "at 2026-12-03T00:00:00Z" },
+      ],
     },
+    planHistory: ["p2", "p1"],
     planProblem: null,
     prCount: 60,
     prs: [
@@ -209,6 +218,7 @@ test("a repo with no commits has no default branch", async () => {
     commits: [],
     plan: null,
     planProblem: null,
+    planHistory: [],
     prs: [],
     prCount: 0,
   });
@@ -239,10 +249,20 @@ test.each([{ isTruncated: true }, { isBinary: true, text: null }])(
     );
     expect(await github.readRepo(REPO)).toMatchObject({
       plan: null,
-      planProblem: "docs/plan.md is too large or isn't text",
+      planProblem: "docs/plan.md is over 64 KB or isn't text",
     });
   },
 );
+
+test("doesn't download plans over 64 KB", async () => {
+  const prs = [prNode(1, commitNode("h", undefined, planBlob("big too", 65_537)))];
+  const { github, requests } = client(() => Response.json({ data: overview(planBlob("big", 65_537), prs) }));
+  expect(await github.readRepo(REPO)).toMatchObject({
+    plan: null,
+    planProblem: "docs/plan.md is over 64 KB or isn't text",
+  });
+  expect(requests).toHaveLength(1);
+});
 
 test("reads each different plan once, and never a fork's", async () => {
   const branch = (number: number, plan: string, more: object = {}) =>

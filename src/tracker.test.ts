@@ -16,6 +16,7 @@ const EMPTY: RepoDetail = {
   commits: [],
   plan: null,
   planProblem: null,
+  planHistory: [],
   prs: [],
   prCount: 0,
 };
@@ -32,7 +33,11 @@ let listRepos: (token: string) => Promise<{ repos: RepoSummary[]; installed: boo
 let readRepo: (repo: RepoSummary) => Promise<RepoDetail>;
 let accessToken: (session: Session) => Promise<string>;
 
+const IDS = ["ann/app", "ann/old", "bob/site", "ann/broken", "ann/quiet"];
+const idOf = (nameWithOwner: string) =>
+  IDS.indexOf(nameWithOwner) + 1 || 100 + Number(/\d+$/.exec(nameWithOwner)?.[0]);
 const repo = (nameWithOwner: string, daysAgo = 1): RepoSummary => ({
+  id: idOf(nameWithOwner),
   nameWithOwner,
   name: nameWithOwner.split("/")[1]!,
   url: `https://github.com/${nameWithOwner}`,
@@ -111,9 +116,9 @@ test("people only ever get their own repos and marks", async () => {
   expect(names(annState)).toEqual(["ann/app", "ann/old"]);
   expect(names(bobState)).toEqual(["bob/site"]);
   expect(asked).toContain("list bob 2");
-  await tracker.change(ann, "pin", "ann/app");
-  await tracker.change(bob, "pin", "ann/app");
-  expect((await tracker.load(ann)).settings.pinned).toEqual(["ann/app"]);
+  await tracker.change(ann, "pin", idOf("ann/app"));
+  await tracker.change(bob, "pin", idOf("ann/app"));
+  expect((await tracker.load(ann)).settings.pinned).toEqual([idOf("ann/app")]);
   expect((await tracker.load(bob)).settings.pinned).toEqual([]);
 });
 
@@ -143,9 +148,41 @@ test("one repo that fails doesn't stop the others", async () => {
   expect(snapshot?.details.get("ann/app")).toEqual({ detail: EMPTY });
 });
 
-test.each(["offline", "rate-limited"] as const)("when a repo is %s the whole load is", async (problem) => {
-  readRepo = () => Promise.reject(new GitHubError(problem, "x"));
-  expect(await tracker.load(ann)).toMatchObject({ snapshot: null, problem });
+test("running out of requests on one repo stops the whole load", async () => {
+  readRepo = () => Promise.reject(new GitHubError("rate-limited", "x"));
+  expect(await tracker.load(ann)).toMatchObject({ snapshot: null, problem: "rate-limited" });
+});
+
+test("one repo that times out doesn't stop the others", async () => {
+  repos["ann"]!.push(repo("ann/broken"));
+  readRepo = async (wanted) => {
+    if (wanted.name === "broken") throw new GitHubError("offline", "No answer from GitHub for /graphql");
+    return EMPTY;
+  };
+  const { snapshot, problem } = await tracker.load(ann);
+  expect(problem).toBeNull();
+  expect(snapshot?.details.get("ann/broken")).toEqual({ error: "No answer from GitHub for /graphql" });
+});
+
+test("when no repo can be reached, GitHub is offline, without trying every repo", async () => {
+  repos["ann"] = Array.from({ length: 30 }, (_, index) => repo(`ann/r${index}`));
+  readRepo = () => Promise.reject(new GitHubError("offline", "x"));
+  expect(await tracker.load(ann)).toMatchObject({ snapshot: null, problem: "offline" });
+  expect(asked.length).toBeLessThan(15);
+});
+
+test("data going stale while a token is renewed doesn't break a load", async () => {
+  await tracker.load(ann);
+  await tracker.change(ann, "pin", idOf("ann/old"));
+  const waiting: (() => void)[] = [];
+  accessToken = (session) => new Promise((resolve) => waiting.push(() => resolve(session.login)));
+  const first = tracker.load(ann);
+  now += 6 * MINUTE;
+  const second = tracker.load(signIn(1, "ann"));
+  expect(waiting).toHaveLength(2);
+  waiting.forEach((release) => release());
+  expect((await first).problem).toBeNull();
+  expect((await second).problem).toBeNull();
 });
 
 test("a failed refresh keeps the data already in memory", async () => {
@@ -180,7 +217,7 @@ test("one browser losing access doesn't affect another signed in as the same per
 test("pinning an older repo reads just that repo", async () => {
   await tracker.load(ann);
   asked = [];
-  await tracker.change(ann, "pin", "ann/old");
+  await tracker.change(ann, "pin", idOf("ann/old"));
   const { snapshot } = await tracker.load(ann);
   expect(asked).toEqual(["read ann ann/old"]);
   expect(snapshot?.details.has("ann/old")).toBe(true);
@@ -188,7 +225,7 @@ test("pinning an older repo reads just that repo", async () => {
 
 test("pinning while a load is running still gets that repo's details", async () => {
   const loading = tracker.load(ann);
-  store.mark(1, "ann/old", "pinned");
+  store.mark(1, idOf("ann/old"), "pinned");
   await loading;
   expect((await tracker.load(ann)).snapshot?.details.has("ann/old")).toBe(true);
 });
@@ -196,19 +233,19 @@ test("pinning while a load is running still gets that repo's details", async () 
 test("changes work on a page left open past five minutes", async () => {
   await tracker.load(ann);
   now += 60 * MINUTE;
-  await tracker.change(ann, "hide", "ann/app");
-  expect(store.settings(1).hidden).toEqual(["ann/app"]);
+  await tracker.change(ann, "hide", idOf("ann/app"));
+  expect(store.settings(1).hidden).toEqual([idOf("ann/app")]);
 });
 
 test("pin, unpin, hide and unhide", async () => {
-  await tracker.change(ann, "pin", "ann/app");
-  expect(store.settings(1)).toEqual({ pinned: ["ann/app"], hidden: [] });
-  await tracker.change(ann, "unhide", "ann/app");
-  expect(store.settings(1).pinned).toEqual(["ann/app"]);
-  await tracker.change(ann, "unpin", "ann/app");
+  await tracker.change(ann, "pin", idOf("ann/app"));
+  expect(store.settings(1)).toEqual({ pinned: [idOf("ann/app")], hidden: [] });
+  await tracker.change(ann, "unhide", idOf("ann/app"));
+  expect(store.settings(1).pinned).toEqual([idOf("ann/app")]);
+  await tracker.change(ann, "unpin", idOf("ann/app"));
   expect(store.settings(1)).toEqual({ pinned: [], hidden: [] });
-  await tracker.change(ann, "hide", "ann/app");
-  await tracker.change(ann, "unhide", "ann/app");
+  await tracker.change(ann, "hide", idOf("ann/app"));
+  await tracker.change(ann, "unhide", idOf("ann/app"));
   expect(store.settings(1)).toEqual({ pinned: [], hidden: [] });
 });
 

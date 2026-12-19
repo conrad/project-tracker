@@ -17,8 +17,10 @@ export type Store = {
   saveTokens(key: string, tokens: Tokens): void;
   signOut(key: string): void;
   settings(userId: number): Settings;
-  mark(userId: number, repo: string, mark: "pinned" | "hidden" | null): void;
+  mark(userId: number, repoId: number, mark: "pinned" | "hidden" | null): void;
   deleteUser(userId: number): void;
+  /** Removes sessions past their 30 days, and returns how many. */
+  dropExpired(): number;
   close(): void;
 };
 
@@ -35,9 +37,9 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
   CREATE TABLE IF NOT EXISTS marks (
     user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    repo TEXT NOT NULL,
+    repo_id INTEGER NOT NULL,
     mark TEXT NOT NULL CHECK (mark IN ('pinned', 'hidden')),
-    PRIMARY KEY (user_id, repo)
+    PRIMARY KEY (user_id, repo_id)
   ) STRICT;
 `;
 
@@ -78,25 +80,27 @@ export function createStore(options: { path: string; key: Buffer; now: () => num
     "INSERT INTO users (id, login) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET login = excluded.login",
   );
   const addSession = db.prepare("INSERT INTO sessions (key, user_id, tokens, expires) VALUES (?, ?, ?, ?)");
-  const dropExpired = db.prepare("DELETE FROM sessions WHERE expires <= ?");
+  const dropOldSessions = db.prepare("DELETE FROM sessions WHERE expires <= ?");
   const findSession = db.prepare(
     "SELECT user_id, login, tokens FROM sessions JOIN users ON users.id = user_id WHERE key = ? AND expires > ?",
   );
   const findTokens = db.prepare("SELECT tokens FROM sessions WHERE key = ? AND expires > ?");
   const updateTokens = db.prepare("UPDATE sessions SET tokens = ? WHERE key = ?");
   const dropSession = db.prepare("DELETE FROM sessions WHERE key = ?");
-  const findMarks = db.prepare("SELECT repo, mark FROM marks WHERE user_id = ? ORDER BY repo");
+  const findMarks = db.prepare("SELECT repo_id, mark FROM marks WHERE user_id = ? ORDER BY repo_id");
+  // Adds nothing for a person who was deleted in the meantime.
   const saveMark = db.prepare(
-    "INSERT INTO marks (user_id, repo, mark) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET mark = excluded.mark",
+    `INSERT INTO marks (user_id, repo_id, mark) SELECT id, ?, ? FROM users WHERE id = ?
+     ON CONFLICT DO UPDATE SET mark = excluded.mark`,
   );
-  const dropMark = db.prepare("DELETE FROM marks WHERE user_id = ? AND repo = ?");
+  const dropMark = db.prepare("DELETE FROM marks WHERE user_id = ? AND repo_id = ?");
   const dropUser = db.prepare("DELETE FROM users WHERE id = ?");
 
   return {
     signIn(user, tokens) {
       const id = randomBytes(32).toString("base64url");
       const sessionKey = hash(id);
-      dropExpired.run(now());
+      dropOldSessions.run(now());
       saveUser.run(user.id, user.login);
       addSession.run(sessionKey, user.id, encrypt(tokens, key, sessionKey), now() + SESSION_MS);
       return id;
@@ -119,16 +123,19 @@ export function createStore(options: { path: string; key: Buffer; now: () => num
       dropSession.run(sessionKey);
     },
     settings(userId) {
-      const rows = findMarks.all(userId) as { repo: string; mark: string }[];
-      const marked = (mark: string) => rows.filter((row) => row.mark === mark).map((row) => row.repo);
+      const rows = findMarks.all(userId) as { repo_id: number; mark: string }[];
+      const marked = (mark: string) => rows.filter((row) => row.mark === mark).map((row) => row.repo_id);
       return { pinned: marked("pinned"), hidden: marked("hidden") };
     },
-    mark(userId, repo, mark) {
-      if (mark === null) dropMark.run(userId, repo);
-      else saveMark.run(userId, repo, mark);
+    mark(userId, repoId, mark) {
+      if (mark === null) dropMark.run(userId, repoId);
+      else saveMark.run(repoId, mark, userId);
     },
     deleteUser(userId) {
       dropUser.run(userId);
+    },
+    dropExpired() {
+      return Number(dropOldSessions.run(now()).changes);
     },
     close() {
       db.close();
