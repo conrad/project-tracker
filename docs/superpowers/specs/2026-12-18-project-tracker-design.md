@@ -1,6 +1,6 @@
 # Project tracker: design
 
-**Status:** waiting for Matt's approval. Items marked *(my call)* were not discussed; change any of them.
+**Status:** Approved by Matt, 2026-12-19. Items marked *(my call)* are Claude's choices, approved with the rest.
 
 ## Intent
 
