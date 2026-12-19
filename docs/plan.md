@@ -6,7 +6,7 @@ Shows anyone who signs in with GitHub the progress on their own projects. See th
 ## T1: The app
 
 - [x] T1-01: Plan parser
-- [ ] T1-02: Progress rules (needs T1-01)
+- [x] T1-02: Progress rules (needs T1-01)
 - [ ] T1-03: Store (needs T1-02)
 - [ ] T1-04: GitHub sign-in (needs T1-03)
 - [ ] T1-05: GitHub reader (needs T1-02)
