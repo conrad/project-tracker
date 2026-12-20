@@ -118,7 +118,7 @@ Cards show up to five, then "and N more".
 
 - Signed out, every page is the sign-in page, the plan instructions or the privacy page.
 - "Sign in with GitHub" uses a GitHub App's browser flow. Anyone can sign up, from day one.
-- The app has read-only access to code, pull requests, checks and commit statuses, only for the repos a person
+- The app has read-only access to code, pull requests, issues, checks and commit statuses, only for the repos a person
   chooses. After a first sign-in with no repos shared, the page has a "Choose repos" button. The header always
   links to the same GitHub page to change the choice.
 - A person sees only what their own GitHub token returns, filtered to repos they own.
@@ -166,3 +166,11 @@ Separate changes in each repo, as PRs for Matt to review:
 ## Left to the builder
 
 Visual styling within the layout above (light and dark), exact wording, query batching and file layout.
+
+## Agent factory runs (added 2026-12-20)
+
+The agent factory (`~/Code/agent-factory`) keeps a GitHub issue per run in the target repo, labelled
+`factory`, plus `factory: waiting on you` at a gate or `factory: stuck` when it stopped. The tracker reads
+open `factory` issues and lists those two kinds at the top of the page and on the project's card. A repo
+whose issues it can't read still loads. Factory PRs tick their task in `docs/plan.md`, so they already show
+as "in review". Design on the factory's side: `docs/tracker-link.md` in agent-factory.

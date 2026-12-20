@@ -221,6 +221,7 @@ test("a repo with no commits has no default branch", async () => {
     planHistory: [],
     prs: [],
     prCount: 0,
+    factoryRuns: [],
   });
 });
 
@@ -336,4 +337,32 @@ test("turns failures into problems people can act on", async () => {
     ),
   ).toBe("failed");
   expect(await problemOf(() => Response.json({}))).toBe("failed");
+});
+
+const issue = (number: number, ...labels: string[]) => ({
+  title: `Factory run: Run ${number}`,
+  url: `https://github.com/ann/app/issues/${number}`,
+  labels: { nodes: ["factory", ...labels].map((name) => ({ name })) },
+});
+
+test("reads factory runs that are waiting on the person, and only those", async () => {
+  const issues = [issue(1, "factory: waiting on you"), issue(2, "factory: stuck"), issue(3)];
+  const { github, requests } = client(() =>
+    Response.json({ data: { repository: { ...overview(null).repository, issues: { nodes: issues } } } }),
+  );
+  expect((await github.readRepo(REPO)).factoryRuns).toEqual([
+    { title: "Run 1", url: "https://github.com/ann/app/issues/1", need: "waiting" },
+    { title: "Run 2", url: "https://github.com/ann/app/issues/2", need: "stuck" },
+  ]);
+  expect(requests[0]?.body.query).toContain('issues(states: OPEN, labels: ["factory"]');
+});
+
+test("a repo whose issues can't be read still loads", async () => {
+  const { github } = client(() =>
+    Response.json({
+      data: { repository: { ...overview(null).repository, issues: null } },
+      errors: [{ type: "FORBIDDEN", path: ["repository", "issues"] }],
+    }),
+  );
+  expect(await github.readRepo(REPO)).toMatchObject({ factoryRuns: [], defaultBranch: null });
 });

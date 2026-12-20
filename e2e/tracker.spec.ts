@@ -22,6 +22,15 @@ test("shows progress, and expands to the whole plan", async ({ page }) => {
   await expect(project.getByText("Blocked: waiting for access to the dataset")).toBeVisible();
 });
 
+test("lists factory runs that are waiting on the person", async ({ page }) => {
+  const waiting = page.getByRole("region", { name: "Factory runs that need you" });
+  await expect(waiting.getByRole("link", { name: "Conversion view" })).toHaveAttribute(
+    "href",
+    "https://github.com/ann/path-explorer/issues/9",
+  );
+  await expect(card(page, "path-explorer").getByText("Waiting on you")).toBeVisible();
+});
+
 test("pins a repo found by search, hides it and brings it back", async ({ page }) => {
   await page.getByRole("searchbox").fill("onebox");
   await page.getByRole("button", { name: "Search" }).click();

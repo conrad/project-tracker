@@ -49,6 +49,7 @@ const github = createFakeGitHub(
           private: true,
           plan: plan(1),
           commits: ["Merge pull request #2", "Add fixtures"],
+          factoryRuns: [{ number: 9, title: "Conversion view", label: "factory: waiting on you" }],
           prs: [
             {
               number: 4,

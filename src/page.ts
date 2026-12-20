@@ -1,7 +1,7 @@
 import { html, raw } from "hono/html";
 import { relativeDate } from "./dates.ts";
 import type { GitHubProblem } from "./errors.ts";
-import type { PullRequest, RepoSummary } from "./model.ts";
+import type { FactoryRun, PullRequest, RepoSummary } from "./model.ts";
 import {
   buildProject,
   type MilestoneView,
@@ -119,12 +119,18 @@ function openPrs({ repo, prs, prCount }: ProjectView): Html {
     </dd>`;
 }
 
+const NEEDS: Record<FactoryRun["need"], string> = { waiting: "Waiting on you", stuck: "Stuck" };
+
+const factoryRun = (run: FactoryRun): Html =>
+  html`${link(run.url, run.title)}
+    <span class="tag ${run.need === "stuck" ? "bad" : ""}">${NEEDS[run.need]}</span>`;
+
 const notice = (text: string): Html =>
   html`<p class="notice">
     ${text} ${text === "No docs/plan.md" && html`· <a href="/plan-format">How to add one</a>`}
   </p>`;
 
-function cardBody(view: ProjectView, now: Date): Html {
+function cardBody(view: ProjectView, runs: FactoryRun[], now: Date): Html {
   const { current, overall, last, next, commits } = view;
   return html`${current && progressRow(current.title, current.progress)}
     <dl>
@@ -139,6 +145,15 @@ function cardBody(view: ProjectView, now: Date): Html {
           <dd>${"task" in next ? taskName(next.task) : next.none}</dd>`
       }
       ${view.prCount > 0 && openPrs(view)}
+      ${
+        runs.length > 0 &&
+        html`<dt>Runs</dt>
+          <dd>
+            <ul>
+              ${runs.map((run) => html`<li>${factoryRun(run)}</li>`)}
+            </ul>
+          </dd>`
+      }
     </dl>
     ${view.notices.map(notice)}
     ${
@@ -181,7 +196,7 @@ const card = (repo: RepoSummary, result: RepoResult | undefined, isPinned: boole
     </header>
     ${
       result && "detail" in result
-        ? cardBody(buildProject(repo, result.detail), now)
+        ? cardBody(buildProject(repo, result.detail), result.detail.factoryRuns, now)
         : html`<p class="notice">${loadError(result)}</p>`
     }
   </article>`;
@@ -267,6 +282,24 @@ function repoSections(
   ${other.length + hidden.length > 0 && findRepo(other, hidden, search, now)}`;
 }
 
+/** Agent factory runs, in every repo the person hasn't hidden, that need them. */
+function factorySection({ snapshot, settings }: TrackerState): Html {
+  const rows = (snapshot?.repos ?? [])
+    .filter((repo) => !settings.hidden.includes(repo.id))
+    .flatMap((repo) => {
+      const result = snapshot?.details.get(repo.nameWithOwner);
+      const runs = result && "detail" in result ? result.detail.factoryRuns : [];
+      return runs.map((run) => html`<li>${link(repo.url, repo.name)} · ${factoryRun(run)}</li>`);
+    });
+  if (rows.length === 0) return html``;
+  return html`<section class="card" aria-labelledby="factory-runs">
+    <h2 id="factory-runs">Factory runs that need you</h2>
+    <ul class="rows">
+      ${rows}
+    </ul>
+  </section>`;
+}
+
 function problemBanner({ problem, snapshot }: TrackerState, now: Date): Html {
   if (!problem) return html``;
   const minutes = snapshot ? Math.floor((now.getTime() - snapshot.loadedAt) / 60_000) : 0;
@@ -292,7 +325,9 @@ export function dashboardPage(options: {
         <a href="${installUrl}">Choose repos</a>
         ${button("/refresh", "Refresh")} ${button("/sign-out", "Sign out")}
       </div>
-      <main>${problemBanner(state, now)} ${repoSections(state, installUrl, now, search)}</main>
+      <main>
+        ${problemBanner(state, now)} ${factorySection(state)} ${repoSections(state, installUrl, now, search)}
+      </main>
       <footer>
         <a href="/plan-format">Plan format</a>
         <a href="/privacy">Privacy</a>
@@ -375,8 +410,8 @@ export const privacyPage = (): Html =>
     "Privacy",
     html`<h2>What this site reads</h2>
       <p>
-        With your permission, it reads your GitHub username, and the plans, commits, pull requests and check
-        results of the repos you choose. It can't change anything in them.
+        With your permission, it reads your GitHub username, and the plans, commits, pull requests, check
+        results and agent factory issues of the repos you choose. It can't change anything in them.
       </p>
       <h2>What it keeps</h2>
       <ul>

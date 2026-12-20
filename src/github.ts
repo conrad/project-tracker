@@ -1,5 +1,5 @@
 import { GitHubError, gitHubRequest, readJson } from "./errors.ts";
-import type { Commit, PlanFile, PullRequest, RepoDetail, RepoSummary } from "./model.ts";
+import type { Commit, FactoryRun, PlanFile, PullRequest, RepoDetail, RepoSummary } from "./model.ts";
 
 export type GitHub = {
   /** Repos the person owns and has shared with the app. `installed` is false until they've chosen some. */
@@ -51,7 +51,9 @@ type Overview = {
     target: CommitNode & { history: { nodes: CommitNode[] }; planHistory?: { nodes: { oid: string }[] } };
   } | null;
   pullRequests: { totalCount: number; nodes: PullRequestNode[] };
+  issues?: { nodes: IssueNode[] } | null;
 };
+type IssueNode = { title: string; url: string; labels: { nodes: { name: string }[] } | null };
 type PlanCommit = {
   file: { object: { text: string | null; isTruncated: boolean; isBinary: boolean | null } | null } | null;
   blame: {
@@ -60,6 +62,12 @@ type PlanCommit = {
 };
 type GraphQLError = { type?: string; path?: (string | number)[] };
 
+/** The agent factory keeps an issue per run, labelled by what the run needs from the person. */
+const FACTORY_LABEL = "factory";
+const FACTORY_NEEDS: Record<string, FactoryRun["need"]> = {
+  "factory: waiting on you": "waiting",
+  "factory: stuck": "stuck",
+};
 const COMMIT_FIELDS = "oid messageHeadline committedDate url";
 const PLAN_ID = `file(path: "${PLAN_PATH}") { object { ... on Blob { oid byteSize } } }`;
 const OVERVIEW_QUERY = `query ($owner: String!, $name: String!) {
@@ -74,6 +82,9 @@ const OVERVIEW_QUERY = `query ($owner: String!, $name: String!) {
         number title url isDraft isCrossRepository baseRefName headRefName
         headRef { target { ... on Commit { ${COMMIT_FIELDS} ${PLAN_ID} statusCheckRollup { state } } } }
       }
+    }
+    issues(states: OPEN, labels: ["${FACTORY_LABEL}"], first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes { title url labels(first: 10) { nodes { name } } }
     }
   }
 }`;
@@ -99,10 +110,21 @@ const CHECKS: Record<string, PullRequest["checks"]> = {
   EXPECTED: "pending",
 };
 
-/** GitHub sends an error for each branch with no plan. Check results are extra, so the rest still counts. */
+/**
+ * GitHub sends an error for each branch with no plan. Check results and factory runs are extra, so
+ * the rest still counts without them.
+ */
 function isExpected({ type, path }: GraphQLError): boolean {
   const field = path?.at(-1);
-  return (type === "NOT_FOUND" && field === "file") || (path?.includes("statusCheckRollup") ?? false);
+  const extra = path?.includes("statusCheckRollup") || path?.[1] === "issues";
+  return (type === "NOT_FOUND" && field === "file") || (extra ?? false);
+}
+
+function toFactoryRuns(issues: Overview["issues"]): FactoryRun[] {
+  return (issues?.nodes ?? []).flatMap(({ title, url, labels }) => {
+    const need = labels?.nodes.map(({ name }) => FACTORY_NEEDS[name]).find(Boolean);
+    return need ? [{ title: title.replace(/^Factory run: /, ""), url, need }] : [];
+  });
 }
 
 const toCommit = (node: CommitNode): Commit => ({
@@ -203,7 +225,7 @@ export function createGitHub({ fetch: send, token }: { fetch: typeof fetch; toke
     },
 
     async readRepo(repo) {
-      const { defaultBranchRef: main, pullRequests } = await query<Overview>(repo, OVERVIEW_QUERY);
+      const { defaultBranchRef: main, pullRequests, issues } = await query<Overview>(repo, OVERVIEW_QUERY);
       const commits = new Map<string, string>();
       const planId = (node: CommitNode | null | undefined) => {
         const { oid: blob, byteSize = 0 } = node?.file?.object ?? {};
@@ -225,6 +247,7 @@ export function createGitHub({ fetch: send, token }: { fetch: typeof fetch; toke
           mainPlan !== null && !planOf(mainPlan) ? `${PLAN_PATH} is over 64 KB or isn't text` : null,
         planHistory: main?.target.planHistory?.nodes.map(({ oid }) => oid) ?? [],
         prCount: pullRequests.totalCount,
+        factoryRuns: toFactoryRuns(issues),
         prs: pullRequests.nodes.map((pr, index): PullRequest => {
           const head = pr.headRef?.target ?? null;
           return {

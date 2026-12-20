@@ -19,6 +19,7 @@ const EMPTY: RepoDetail = {
   planHistory: [],
   prs: [],
   prCount: 0,
+  factoryRuns: [],
 };
 
 let dir: string;

@@ -22,3 +22,7 @@ Shows anyone who signs in with GitHub the progress on their own projects. See th
 
 - [x] T3-01: agent-bisect plan checklist (needs T1-01)
 - [ ] T3-02: flow-lens generated plan (needs T1-01)
+
+## T4: Agent factory
+
+- [x] T4-01: Show factory runs that are waiting on you (needs T1-07)

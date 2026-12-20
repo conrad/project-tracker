@@ -44,6 +44,7 @@ const build = (detail: Partial<RepoDetail>) =>
     planHistory: [],
     prs: [],
     prCount: detail.prs?.length ?? 0,
+    factoryRuns: [],
     ...detail,
   });
 const states = (detail: Partial<RepoDetail>) =>

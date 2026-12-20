@@ -34,6 +34,9 @@ export type RepoSummary = {
   isPrivate: boolean;
 };
 
+/** A run of the agent factory, from its GitHub issue, that needs the person. */
+export type FactoryRun = { title: string; url: string; need: "waiting" | "stuck" };
+
 export type RepoDetail = {
   /** Null when the repo has no commits. */
   defaultBranch: string | null;
@@ -45,4 +48,5 @@ export type RepoDetail = {
   prs: PullRequest[];
   /** All open PRs, which can be more than `prs` holds. */
   prCount: number;
+  factoryRuns: FactoryRun[];
 };

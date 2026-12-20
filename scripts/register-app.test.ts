@@ -8,6 +8,7 @@ test("asks for read-only access and nothing else", () => {
   expect(Object.keys(manifest.default_permissions).toSorted()).toEqual([
     "checks",
     "contents",
+    "issues",
     "metadata",
     "pull_requests",
     "statuses",

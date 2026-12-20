@@ -25,6 +25,7 @@ const detail = (more: Partial<RepoDetail> = {}): { detail: RepoDetail } => ({
     planHistory: [],
     prs: [],
     prCount: more.prs?.length ?? 0,
+    factoryRuns: [],
     ...more,
   },
 });
@@ -268,4 +269,35 @@ test("after deleting an account, says what is left to do on GitHub", async () =>
   const unreachable = String(await accountDeletedPage(false));
   expect(textOf(unreachable)).toContain("couldn't reach GitHub to end this app's sign-in");
   expect(unreachable).toContain('href="https://github.com/settings/apps/authorizations"');
+});
+
+const runs = [
+  { title: "Add the page", url: "https://github.com/ann/app/issues/4", need: "waiting" as const },
+  { title: "Fix the build", url: "https://github.com/ann/app/issues/5", need: "stuck" as const },
+];
+
+test("lists factory runs waiting on the person at the top and on the project's card", async () => {
+  const page = await render([
+    [repo("app"), detail({ factoryRuns: runs })],
+    [repo("onebox"), detail()],
+  ]);
+  const top = page.slice(0, page.indexOf("<article"));
+  expect(top).toContain("Waiting on you");
+  expect(top).toContain('href="https://github.com/ann/app/issues/4"');
+  expect(top).toMatch(/app.*Add the page.*Waiting on you.*Fix the build.*Stuck/s);
+  const card = page.slice(page.indexOf("<article"), page.indexOf("</article>"));
+  expect(card).toContain("<dt>Runs</dt>");
+  expect(card).toContain('href="https://github.com/ann/app/issues/5"');
+});
+
+test("shows no factory section when no run is waiting", async () => {
+  const page = await render([[repo("app"), detail()]]);
+  expect(page).not.toContain("Waiting on you");
+});
+
+test("leaves out runs in hidden repos", async () => {
+  const page = await render([[repo("app"), detail({ factoryRuns: runs })]], {
+    settings: { pinned: [], hidden: [1] },
+  });
+  expect(page).not.toContain("Add the page");
 });

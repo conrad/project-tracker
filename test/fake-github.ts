@@ -18,6 +18,8 @@ export type FakeRepo = {
   commits?: string[];
   prs?: FakePr[];
   broken?: boolean;
+  /** Agent factory runs, as the open issues the factory keeps for them. */
+  factoryRuns?: { number: number; title: string; label: string }[];
 };
 export type FakeAccount = { id: number; login: string; repos: FakeRepo[]; installed?: boolean };
 
@@ -80,6 +82,13 @@ export function createFakeGitHub(accounts: FakeAccount[], now: () => number) {
                 },
                 planHistory: { nodes: [{ oid: id(`${login}/${repo.name}/main`) }] },
               },
+            },
+            issues: {
+              nodes: (repo.factoryRuns ?? []).map((run) => ({
+                title: `Factory run: ${run.title}`,
+                url: `https://github.com/${login}/${repo.name}/issues/${run.number}`,
+                labels: { nodes: [{ name: "factory" }, { name: run.label }] },
+              })),
             },
             pullRequests: {
               totalCount: prs.length,

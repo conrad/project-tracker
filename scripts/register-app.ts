@@ -24,6 +24,7 @@ export function appManifest(baseUrl: string, name: string) {
     default_permissions: {
       metadata: "read",
       contents: "read",
+      issues: "read",
       pull_requests: "read",
       checks: "read",
       statuses: "read",
